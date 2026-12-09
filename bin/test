@@ -25,10 +25,7 @@ for key in $(grep -oE 'strings\.t\("[A-Za-z.]*[A-Za-z]"' "$root"/src/*.qml | sed
     grep -q "\"$key\"" "$root/i18n/$lang.json" || { echo "missing i18n key $key in $lang.json" >&2; exit 1; }
   done
 done
-# The plugin manifest lives at the repository root (omarchy plugin add clones
-# the whole qamus repo and needs manifest.json at its root).
-repo=$(cd "$root/../.." && pwd)
-jq empty "$root"/i18n/*.json "$repo/manifest.json"
+jq empty "$root"/i18n/*.json "$root/manifest.json"
 echo "ok - i18n catalogs"
 
 # Untrusted text must be plain: every Text item sets textFormat.
@@ -48,7 +45,7 @@ if command -v shellcheck >/dev/null; then
 fi
 
 if command -v omarchy >/dev/null; then
-  omarchy plugin validate "$repo"
+  omarchy plugin validate "$root"
 else
   echo "skip - omarchy plugin validate (omarchy not found)"
 fi
