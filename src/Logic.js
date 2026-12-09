@@ -39,6 +39,10 @@ function parsePayload(raw) {
     var data = JSON.parse(raw)
     if (data && typeof data === "object") {
       if (typeof data.query === "string") out.query = clean(data.query, MAX_QUERY)
+      // {"selection": text} comes from the selection key: the highlighted text
+      // is untrusted (it may be a password or a token), so it becomes the query
+      // only when it passes the same filter as the copy lookup.
+      else if (typeof data.selection === "string") out.query = copyCandidate(data.selection)
       // {"popup": "toggle"|"on"|"off"} switches the copy lookup; it never opens the overlay.
       if (typeof data.popup === "string" && POPUP_COMMANDS.hasOwnProperty(data.popup)) out.popup = data.popup
       // {"history": "clear"} forgets every recent word; it never opens the overlay.

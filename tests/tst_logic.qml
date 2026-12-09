@@ -168,6 +168,17 @@ TestCase {
     compare(Logic.moveIndex(0, 1, 0), 0)
   }
 
+  function test_selectionPayloadIsFiltered() {
+    compare(Logic.parsePayload('{"selection":"maison"}').query, "maison")
+    compare(Logic.parsePayload('{"selection":"  house\\n"}').query, "house")
+    compare(Logic.parsePayload('{"selection":"hunter2!"}').query, "")
+    compare(Logic.parsePayload('{"selection":"https://example.com/x"}').query, "")
+    compare(Logic.parsePayload('{"selection":"sk-AbC123xyz"}').query, "")
+    compare(Logic.parsePayload('{"selection":"a whole sentence that is far too long to be a word"}').query, "")
+    // An explicit query (bar widget, typed payloads) is not filtered.
+    compare(Logic.parsePayload('{"query":"hou"}').query, "hou")
+  }
+
   function test_copyCandidateAccepts() {
     compare(Logic.copyCandidate("maison"), "maison")
     compare(Logic.copyCandidate("house"), "house")

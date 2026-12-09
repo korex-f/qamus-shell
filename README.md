@@ -58,7 +58,7 @@ end
 | Keys | Action |
 |---|---|
 | `SUPER` + `CTRL` + `Q` | toggle the dictionary |
-| `SUPER` + `SHIFT` + `CTRL` + `Q` | open it with the highlighted text (primary selection) as the query |
+| `SUPER` + `SHIFT` + `CTRL` + `Q` | open it with the highlighted text (primary selection) as the query, only when it looks like a word or short phrase (same filter as the copy lookup) and no password manager marked it; otherwise it opens empty |
 
 Check that they are free on your setup with `omarchy menu keybindings --print`. To use other keys, copy the `o.bind` lines from `hypr/qamus.lua` into `bindings.lua`.
 

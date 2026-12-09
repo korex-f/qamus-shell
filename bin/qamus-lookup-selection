@@ -7,7 +7,14 @@ set -u
 
 plugin=io.github.korex-f.qamus
 
-selection=$(wl-paste --primary --no-newline 2>/dev/null | head -c 200 | tr -d '\000')
-payload=$(printf '%s' "$selection" | jq -Rs '{query: .}' 2>/dev/null) || payload='{}'
+# A password manager marks secrets; those never reach the overlay.
+if timeout 2 wl-paste --primary --list-types 2>/dev/null | grep -qx x-kde-passwordManagerHint; then
+  exec omarchy-shell shell toggle "$plugin" '{}'
+fi
+
+# The overlay keeps the text only if it looks like a word or a short phrase
+# (the copy-lookup filter in src/Logic.js); anything else opens it empty.
+selection=$(timeout 2 wl-paste --primary --no-newline 2>/dev/null | head -c 200 | tr -d '\000')
+payload=$(printf '%s' "$selection" | jq -Rs '{selection: .}' 2>/dev/null) || payload='{}'
 
 exec omarchy-shell shell toggle "$plugin" "$payload"
