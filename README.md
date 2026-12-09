@@ -120,7 +120,8 @@ A word is recorded when:
 
 - you press `Enter` to open its full entry,
 - you leave it selected for about a second (the preview stays up), or copy its translation,
-- the copy-lookup card shows it.
+
+The copy-lookup card is passive: when it merely appears it records nothing, so a word you copied only for the clipboard never lands in Recent. Clicking the card opens the overlay on the word, and the rules above apply from there.
 
 Each entry is `{word, lang, at}`, newest first, one per (word, language), at most 100. A repeat moves to the top.
 

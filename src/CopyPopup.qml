@@ -37,7 +37,8 @@ Item {
   property var pendingPointer: null
   property var lookTarget: null
 
-  // A card was shown for this word (the overlay records it in its history).
+  // The user acted on the card for this word (the overlay records it in its history).
+  // A card that merely appears records nothing.
   signal looked(string word, string lang)
 
   property string lastWord: ""
@@ -185,7 +186,6 @@ Item {
     root.monitor = mon
     root.revealed = false
     root.showing = true
-    if (root.lookTarget) root.looked(root.lookTarget.word, root.lookTarget.lang)
     hideTimer.restart()
     Qt.callLater(function() { root.revealed = root.showing })
   }
