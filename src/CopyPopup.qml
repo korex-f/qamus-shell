@@ -13,6 +13,9 @@ import "Logic.js" as Logic
 // bounded to 256 bytes, filtered in Logic.js, and looked up offline. Nothing
 // the clipboard held is ever logged or written anywhere, and passwords
 // (x-kde-passwordManagerHint) are skipped before the text is even read.
+// OCR lookup (ocrLookup) reuses the same card: the text comes from the OCR key
+// script instead of the clipboard, passes the same filter, and the card sits under
+// the selected region instead of the pointer. It does not depend on the setting.
 // The card is a layer-shell surface with no keyboard focus, so the app you
 // copied from keeps it. Every command is an argv array.
 Item {
@@ -36,6 +39,9 @@ Item {
   property var monitor: null
   property var pendingPointer: null
   property var lookTarget: null
+  // Set while the card belongs to an OCR lookup: the selected region {x, y, w, h}.
+  property var ocrRegion: null
+  property string ocrWord: ""
 
   // The user acted on the card for this word (the overlay records it in its history).
   // A card that merely appears records nothing.
@@ -124,6 +130,7 @@ Item {
 
   function startRead() {
     if (!root.lookupEnabled || root.suspended) return
+    root.ocrRegion = null
     root.killProc(root.readProc)
     root.killProc(root.lookupProc)
     lookupTracker.cancel()
@@ -132,6 +139,37 @@ Item {
     // The pointer is where the word is right now; read it in parallel.
     root.spawn("cursor", id, ["hyprctl", "cursorpos", "-j"])
     root.readProc = root.spawn("read", id, root.readCommand)
+  }
+
+  // OCR key: text recognised in a region (global logical pixels). An explicit
+  // action, so it ignores the copy-lookup setting. Nothing is recorded.
+  function ocrLookup(text, region) {
+    if (!region) return
+    root.reset()
+    var word = Logic.ocrCandidate(text)
+    if (!word) {
+      root.notify(strings.t("ocr.none"))
+      return
+    }
+    root.ocrRegion = region
+    root.ocrWord = word
+    root.pendingPointer = { x: region.x + region.w / 2, y: region.y + region.h / 2 }
+    var id = lookupTracker.begin()
+    root.lookupProc = root.spawn("suggest", id, [root.bin, "suggest", word, "--limit", "1", "--json"])
+  }
+
+  // Not a dictionary word: say so, with the first fuzzy suggestion when qamus has one.
+  function ocrMiss(parsed) {
+    var near = ""
+    if (parsed && parsed.state === "ok" && parsed.suggestions.length && parsed.suggestions[0].matched === "fuzzy")
+      near = parsed.suggestions[0].word
+    var word = root.ocrWord
+    root.ocrRegion = null
+    root.notify(near ? strings.t("ocr.didYouMean").arg(word).arg(near) : strings.t("ocr.notFound").arg(word))
+  }
+
+  function notify(message) {
+    Quickshell.execDetached(["omarchy-notification-send", "--transient", "-t", "2500", "qamus", message])
   }
 
   function killProc(proc) {
@@ -147,7 +185,7 @@ Item {
   function finished(kind, id, code, output) {
     if (kind === "poll") {
       pollBusy = false
-      if (!root.showing) return
+      if (!root.showing || root.ocrRegion) return
       var now = Logic.parseCursor(output)
       if (now && Logic.pointerFar(root.origin, now)) root.hide()
       return
@@ -170,14 +208,21 @@ Item {
     }
     if (!lookupTracker.isCurrent(id)) return
     if (kind === "suggest") {
-      var target = Logic.copyTarget(Logic.parseSuggestions(output, code))
-      if (!target) return
+      var parsedSuggestions = Logic.parseSuggestions(output, code)
+      var target = Logic.copyTarget(parsedSuggestions)
+      if (!target) {
+        if (root.ocrRegion) root.ocrMiss(parsedSuggestions)
+        return
+      }
       root.lookTarget = target
       root.lookupProc = root.spawn("preview", id, [root.bin, target.word, "-l", target.lang, "--offline", "--json"])
     } else if (kind === "preview") {
       var parsed = Logic.parsePreview(output, code)
       var card = parsed.state === "ok" ? Logic.popupModel(parsed.view) : null
-      if (!card || !root.pendingPointer) return
+      if (!card || !root.pendingPointer) {
+        if (root.ocrRegion) root.ocrMiss(null)
+        return
+      }
       root.model = card
       root.cardEntry = root.lookTarget ? Logic.vocabEntry(parsed.view, root.lookTarget.word, root.lookTarget.lang) : null
       root.origin = root.pendingPointer
@@ -214,6 +259,7 @@ Item {
     lookupTracker.cancel()
     root.killProc(root.readProc)
     root.killProc(root.lookupProc)
+    root.ocrRegion = null
     root.hide()
   }
 
@@ -245,7 +291,7 @@ Item {
     id: pollTimer
     interval: 250
     repeat: true
-    running: root.showing
+    running: root.showing && !root.ocrRegion
     onTriggered: {
       if (root.pollBusy) return
       root.pollBusy = true
@@ -295,7 +341,8 @@ Item {
   readonly property int cardWidth: Style.space(Logic.POPUP_WIDTH)
   readonly property int cardHeight: content.implicitHeight + Style.spacing.panelPadding * 2
   readonly property var placement: monitor
-    ? Logic.placePopup(origin, monitor, { width: cardWidth, height: cardHeight })
+    ? (ocrRegion ? Logic.placeBelowRect(ocrRegion, monitor, { width: cardWidth, height: cardHeight })
+                 : Logic.placePopup(origin, monitor, { width: cardWidth, height: cardHeight }))
     : { x: 0, y: 0, width: cardWidth, height: cardHeight }
 
   PanelWindow {

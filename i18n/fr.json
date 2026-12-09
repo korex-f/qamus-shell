@@ -42,5 +42,8 @@
   },
   "bar.vocabularyOpen": "Ouvrir le vocabulaire",
   "vocab.unreadable": "Impossible de lire le fichier de vocabulaire ; non enregistré",
+  "ocr.none": "Aucun mot reconnu",
+  "ocr.notFound": "Introuvable : %1",
+  "ocr.didYouMean": "Introuvable : %1. Vouliez-vous dire %2 ?",
   "history.unreadable": "Impossible de lire le fichier d'historique ; non enregistré"
 }

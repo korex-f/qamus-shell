@@ -161,6 +161,69 @@ TestCase {
     verify(!t.isCurrent(b))
   }
 
+  function test_ocrText() {
+    compare(Logic.ocrText("house\n"), "house")
+    compare(Logic.ocrText("ice\ncream\t\u0000x"), "ice cream x")
+    compare(Logic.ocrText(5), "")
+    compare(Logic.ocrText("x".repeat(2000)).length, 512)
+  }
+
+  function test_ocrCandidate() {
+    compare(Logic.ocrCandidate("  maison \n"), "maison")
+    compare(Logic.ocrCandidate("ice\ncream"), "ice cream")
+    compare(Logic.ocrCandidate("\"hello,\""), "hello")
+    compare(Logic.ocrCandidate("don't"), "don't")
+    compare(Logic.ocrCandidate("12345"), "")
+    compare(Logic.ocrCandidate("~ |"), "")
+    compare(Logic.ocrCandidate("https://example.com"), "")
+    compare(Logic.ocrCandidate("one two three four"), "")
+    compare(Logic.ocrCandidate(""), "")
+  }
+
+  function test_ocrPayload() {
+    var p = Logic.parsePayload('{"ocr":"house\\n","region":{"x":100,"y":200,"w":50,"h":20}}')
+    compare(p.query, "")
+    compare(p.ocr.text, "house")
+    compare(p.ocr.region.x, 100)
+    compare(p.ocr.region.h, 20)
+    compare(Logic.parsePayload('{"query":"a"}').ocr, null)
+    // A bad region keeps the payload an OCR one (so the overlay stays closed) but unusable.
+    compare(Logic.parsePayload('{"ocr":"house"}').ocr.region, null)
+    compare(Logic.parsePayload('{"ocr":"house","region":{"x":1,"y":2,"w":0,"h":5}}').ocr.region, null)
+    compare(Logic.parsePayload('{"ocr":"house","region":{"x":1,"y":2,"w":-4,"h":5}}').ocr.region, null)
+    compare(Logic.parsePayload('{"ocr":"house","region":{"x":"1","y":2,"w":4,"h":5}}').ocr.region, null)
+    compare(Logic.parsePayload('{"ocr":"house","region":{"x":1e9,"y":2,"w":4,"h":5}}').ocr.region, null)
+    compare(Logic.parsePayload('{"ocr":"house","region":{"x":1,"y":2,"w":4}}').ocr.region, null)
+    compare(Logic.parsePayload('{"ocr":"house","region":[1,2,3,4]}').ocr.region, null)
+    compare(Logic.parsePayload('{"ocr":7}').ocr, null)
+    compare(Logic.parsePayload('{"ocr":"' + "x".repeat(1000) + '","region":{"x":1,"y":2,"w":4,"h":5}}').ocr.text.length, 512)
+    // The negative origin of a monitor to the left is fine.
+    compare(Logic.parsePayload('{"ocr":"a","region":{"x":-1920,"y":10,"w":40,"h":12}}').ocr.region.x, -1920)
+  }
+
+  function test_placeBelowRect() {
+    var mon = { name: "A", x: 0, y: 0, width: 1920, height: 1080 }
+    var size = { width: 360, height: 120 }
+    var r = Logic.placeBelowRect({ x: 800, y: 400, w: 100, h: 30 }, mon, size)
+    compare(r.x, 850 - 180)
+    compare(r.y, 400 + 30 + Logic.POPUP_GAP / 2)
+    verify(!r.above)
+    // Near the bottom: flipped above the box.
+    var f = Logic.placeBelowRect({ x: 800, y: 1000, w: 100, h: 30 }, mon, size)
+    verify(f.above)
+    compare(f.y, 1000 - Logic.POPUP_GAP / 2 - 120)
+    // Near the left edge: clamped.
+    compare(Logic.placeBelowRect({ x: 0, y: 100, w: 20, h: 20 }, mon, size).x, Logic.POPUP_EDGE)
+    // Right edge.
+    compare(Logic.placeBelowRect({ x: 1900, y: 100, w: 20, h: 20 }, mon, size).x, 1920 - 360 - Logic.POPUP_EDGE)
+    // Second monitor with an offset: result is monitor-local.
+    var m2 = { name: "B", x: 1920, y: 0, width: 1920, height: 1080 }
+    compare(Logic.placeBelowRect({ x: 2720, y: 400, w: 100, h: 30 }, m2, size).x, 850 - 180)
+    // A box taller than the space on both sides stays on screen.
+    var t = Logic.placeBelowRect({ x: 800, y: 0, w: 100, h: 1080 }, mon, size)
+    verify(t.y >= Logic.POPUP_EDGE && t.y <= 1080 - 120 - Logic.POPUP_EDGE)
+  }
+
   function test_moveIndex() {
     compare(Logic.moveIndex(0, 1, 3), 1)
     compare(Logic.moveIndex(2, 1, 3), 0)

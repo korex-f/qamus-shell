@@ -25,7 +25,8 @@ The plugin has no dictionary logic of its own. It runs `qamus suggest` and `qamu
 | `qamus` 0.1.4 or newer (0.1.5 for the "Did you mean" list), on the shell's `PATH` | the dictionary. Install options: [github.com/korex-f/qamus#install](https://github.com/korex-f/qamus#install) (AUR, Homebrew, Nix, release packages, cargo) |
 | the en-fr data pack: `qamus data install en-fr` | offline entries |
 | `wl-clipboard` (`wl-copy`, `wl-paste`) | copy a translation, copy lookup, selection key |
-| `jq` | the selection key |
+| `jq` | the selection key and the OCR key |
+| `tesseract` with `tesseract-data-eng` (add `tesseract-data-fra` for French text), `slurp`, `grim` | the OCR key (already on a stock Omarchy except possibly the French data: `sudo pacman -S tesseract-data-fra`) |
 | Omarchy 4.6 or newer | the shell |
 
 ## Install
@@ -58,6 +59,7 @@ end
 | Keys | Action |
 |---|---|
 | `SUPER` + `CTRL` + `Q` | toggle the dictionary |
+| `SUPER` + `CTRL` + `ALT` + `O` | OCR lookup: drag a box around text anywhere on screen and a card appears under it (see below) |
 | `SUPER` + `SHIFT` + `CTRL` + `Q` | open it with the highlighted text (primary selection) as the query, only when it looks like a word or short phrase (same filter as the copy lookup) and no password manager marked it; otherwise it opens empty |
 
 Check that they are free on your setup with `omarchy menu keybindings --print`. To use other keys, copy the `o.bind` lines from `hypr/qamus.lua` into `bindings.lua`.
@@ -114,6 +116,18 @@ Privacy rules, because the clipboard can hold passwords:
 - The text is read once and cut at 256 bytes. It is ignored unless, after trimming whitespace and punctuation, it is at most 48 characters and 3 words, made of letters of any script, spaces, apostrophes and hyphens. Digits, newlines, URLs, paths, identifiers such as `foo_bar` or `fooBar()`, and anything with symbols are skipped silently.
 - Only then does `qamus suggest` run, and the card shows only for a real word (an exact match or an inflection), not for a prefix.
 - Commands are argument vectors; the clipboard text is never part of a shell string, never logged and never written to disk.
+
+## OCR lookup
+
+For text you cannot copy (an image, a PDF, a video, a stubborn app): press `SUPER` + `CTRL` + `ALT` + `O`, drag a box around the word, and the same small card as the copy lookup appears just under the box (above it when there is no room below). `Esc` cancels the selection.
+
+- `bin/qamus-ocr-lookup` freezes the screen with `hyprpicker` when it is installed (as `omarchy capture text` does), asks `slurp` for the region, captures it with `grim` and reads it with `tesseract` (`--psm 7`, one line; a region with several lines falls back to `--psm 6`). Languages are `eng+fra` when both `tesseract-data-eng` and `tesseract-data-fra` are installed, else `eng`; set `QAMUS_OCR_LANGS` (for example `fra`) to force others.
+- The recognised text goes through the same strict filter as the copy lookup (at most 48 characters and 3 words, letters only), then `qamus suggest` and an offline lookup. When nothing passes you get a notification "No word recognised"; for text that is not a dictionary word, "Not found: X", with a "Did you mean" suggestion when qamus 0.1.5 has one.
+- It is an explicit action, so it works whatever the copy lookup setting is. Like the copy card it records nothing in the history unless you act on it (click to open the entry, or the star).
+- `bin/qamus-ocr-lookup --overlay` opens the overlay with the recognised word instead of the card.
+- Small text reads poorly: select a little margin around the word and zoom the page in if recognition fails.
+
+Privacy: the screenshot is written to a private (mode 0600) temporary file under `$XDG_RUNTIME_DIR`, deleted as soon as tesseract has read it (and on any exit path), and never leaves the machine. The recognised text is cut at 512 bytes, stripped of control characters, handed to the shell only as a JSON string built by `jq`, and never logged or written to disk.
 
 ## History
 

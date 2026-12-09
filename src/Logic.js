@@ -33,7 +33,7 @@ function clean(value, max) {
 }
 
 function parsePayload(raw) {
-  var out = { query: "", popup: "", history: "" }
+  var out = { query: "", popup: "", history: "", ocr: null }
   if (typeof raw !== "string" || raw.length === 0 || raw.length > 4096) return out
   try {
     var data = JSON.parse(raw)
@@ -43,12 +43,45 @@ function parsePayload(raw) {
       // is untrusted (it may be a password or a token), so it becomes the query
       // only when it passes the same filter as the copy lookup.
       else if (typeof data.selection === "string") out.query = copyCandidate(data.selection)
+      // {"ocr": text, "region": {x, y, w, h}} comes from the OCR key: a card under the
+      // region, never the overlay. A payload without a sane region is ignored (ocr
+      // stays with region null so the caller does nothing).
+      if (typeof data.ocr === "string") out.ocr = { text: ocrText(data.ocr), region: parseRegion(data.region) }
       // {"popup": "toggle"|"on"|"off"} switches the copy lookup; it never opens the overlay.
       if (typeof data.popup === "string" && POPUP_COMMANDS.hasOwnProperty(data.popup)) out.popup = data.popup
       // {"history": "clear"} forgets every recent word; it never opens the overlay.
       if (typeof data.history === "string" && HISTORY_COMMANDS.hasOwnProperty(data.history)) out.history = data.history
     }
   } catch (e) {}
+  return out
+}
+
+var OCR_MAX_CHARS = 512
+var REGION_LIMIT = 100000
+
+// Recognised text: control characters and newlines become spaces, runs of
+// whitespace collapse, bounded. The result still goes through copyCandidate.
+function ocrText(raw) {
+  if (typeof raw !== "string") return ""
+  var s = raw.slice(0, OCR_MAX_CHARS).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim()
+  return s
+}
+
+// The word to look up for OCR text, or "" ("No word recognised"): the same
+// strict filter as the copy lookup.
+function ocrCandidate(raw) {
+  return copyCandidate(ocrText(raw))
+}
+
+// {x, y, w, h} in logical global pixels, all finite numbers within sane bounds
+// and a positive size; null otherwise.
+function parseRegion(r) {
+  if (!r || typeof r !== "object") return null
+  var out = { x: r.x, y: r.y, w: r.w, h: r.h }
+  for (var k in out) {
+    if (typeof out[k] !== "number" || !isFinite(out[k]) || Math.abs(out[k]) > REGION_LIMIT) return null
+  }
+  if (out.w <= 0 || out.h <= 0) return null
   return out
 }
 
@@ -504,6 +537,25 @@ function placePopup(pointer, monitor, size) {
   x = Math.max(edge, Math.min(x, monitor.width - w - edge))
   var above = py + gap + h + edge > monitor.height
   var y = above ? py - gap - h : py + gap
+  y = Math.round(Math.max(edge, Math.min(y, monitor.height - h - edge)))
+  return { x: x, y: y, width: w, height: h, above: above }
+}
+
+// Like placePopup, for a selected rectangle {x, y, w, h} in global logical
+// pixels: centred on the rectangle, top just below its bottom edge, flipped
+// above its top edge when it does not fit below, kept on the monitor.
+function placeBelowRect(rect, monitor, size) {
+  var gap = POPUP_GAP / 2
+  var edge = POPUP_EDGE
+  var w = Math.min(size.width, Math.max(0, monitor.width - 2 * edge))
+  var h = Math.min(size.height, Math.max(0, monitor.height - 2 * edge))
+  var cx = rect.x + rect.w / 2 - monitor.x
+  var top = rect.y - monitor.y
+  var bottom = top + rect.h
+  var x = Math.round(cx - w / 2)
+  x = Math.max(edge, Math.min(x, monitor.width - w - edge))
+  var above = bottom + gap + h + edge > monitor.height
+  var y = above ? top - gap - h : bottom + gap
   y = Math.round(Math.max(edge, Math.min(y, monitor.height - h - edge)))
   return { x: x, y: y, width: w, height: h, above: above }
 }

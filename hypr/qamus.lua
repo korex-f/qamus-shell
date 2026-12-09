@@ -7,6 +7,8 @@
 --   SUPER + CTRL + Q          toggle the dictionary
 --   SUPER + SHIFT + CTRL + Q  open it prefilled with the highlighted text
 --                             (the primary selection, no copy needed)
+--   SUPER + CTRL + ALT + O    drag a box around a word anywhere on screen (OCR)
+--                             and get the card under it
 
 local id = "io.github.korex-f.qamus"
 
@@ -17,5 +19,6 @@ local here = debug.getinfo(1, "S").source:match("^@(.*)/hypr/[^/]+$")
 
 o.bind("SUPER + CTRL + Q", "Dictionary (qamus)", "omarchy-shell shell toggle " .. id)
 o.bind("SUPER + SHIFT + CTRL + Q", "Dictionary: look up selection", here .. "/bin/qamus-lookup-selection")
+o.bind("SUPER + CTRL + ALT + O", "Dictionary: look up text on screen (OCR)", here .. "/bin/qamus-ocr-lookup")
 
 return true

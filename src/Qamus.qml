@@ -123,6 +123,11 @@ Item {
       copyPopup.command(payload.popup)
       return
     }
+    // {"ocr": text, "region": {...}} shows the card under the region; the overlay stays closed.
+    if (payload.ocr) {
+      copyPopup.ocrLookup(payload.ocr.text, payload.ocr.region)
+      return
+    }
     // {"history": "clear"} forgets the recent words; the overlay stays closed.
     if (payload.history) {
       root.clearHistory()

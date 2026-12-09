@@ -42,5 +42,8 @@
   },
   "bar.vocabularyOpen": "Open vocabulary",
   "vocab.unreadable": "Couldn't read vocabulary file; not saved",
+  "ocr.none": "No word recognised",
+  "ocr.notFound": "Not found: %1",
+  "ocr.didYouMean": "Not found: %1. Did you mean %2?",
   "history.unreadable": "Couldn't read history file; not saved"
 }

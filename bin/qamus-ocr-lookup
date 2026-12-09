@@ -1,0 +1,93 @@
+#!/bin/bash
+# OCR lookup: drag a box around a word anywhere on screen, recognise the text
+# and hand it to the qamus plugin, which shows its small card under the box.
+#
+#   qamus-ocr-lookup             card under the selected region
+#   qamus-ocr-lookup --overlay   open the overlay prefilled instead
+#
+# Privacy: the screenshot goes to a private (mode 0600) temporary file under
+# $XDG_RUNTIME_DIR that is deleted on every exit path, never to the network.
+# The recognised text is passed to the shell only as a JSON string built by jq
+# and is never interpolated into a command or logged.
+# Needs: slurp, grim, tesseract (+ language data), jq. hyprpicker is optional
+# (it freezes the screen while you select, so video does not move).
+
+set -u
+
+plugin=io.github.korex-f.qamus
+mode=card
+case "${1:-}" in
+  --overlay) mode=overlay ;;
+  "") ;;
+  *) echo "usage: qamus-ocr-lookup [--overlay]" >&2; exit 2 ;;
+esac
+
+notify() {
+  omarchy-notification-send --transient -t 2500 qamus "$1" >/dev/null 2>&1 || true
+}
+
+for tool in slurp grim tesseract jq omarchy-shell; do
+  command -v "$tool" >/dev/null 2>&1 || { notify "qamus OCR needs $tool"; exit 1; }
+done
+
+# English plus French when both language packs are installed, else what exists.
+langs=${QAMUS_OCR_LANGS:-}
+if [[ -z $langs ]]; then
+  installed=$(tesseract --list-langs 2>/dev/null)
+  if grep -qx eng <<<"$installed" && grep -qx fra <<<"$installed"; then
+    langs=eng+fra
+  else
+    langs=eng
+  fi
+fi
+[[ $langs =~ ^[A-Za-z_+]+$ ]] || langs=eng
+
+runtime=${XDG_RUNTIME_DIR:-}
+[[ -n $runtime && -d $runtime ]] || runtime=${TMPDIR:-/tmp}
+image=$(mktemp "$runtime/qamus-ocr.XXXXXXXX.png") || exit 1
+freeze=""
+cleanup() {
+  rm -f -- "$image"
+  if [[ -n $freeze ]]; then kill "$freeze" 2>/dev/null || true; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
+if command -v hyprpicker >/dev/null 2>&1; then
+  hyprpicker -r -z >/dev/null 2>&1 &
+  freeze=$!
+  sleep 0.1
+fi
+
+# "x,y wxh" in logical global coordinates; empty when cancelled.
+region=$(slurp -f '%x %y %w %h' 2>/dev/null) || exit 0
+[[ -n $region ]] || exit 0
+read -r x y w h <<<"$region"
+for n in "$x" "$y" "$w" "$h"; do
+  [[ $n =~ ^-?[0-9]+$ ]] || exit 1
+done
+((w > 0 && h > 0)) || exit 0
+
+grim -g "$x,$y ${w}x${h}" "$image" 2>/dev/null || exit 1
+
+# Single line (a word or short phrase) first; a region with several lines
+# reads better as a block, so fall back to that when the line pass is empty.
+text=""
+for psm in 7 6; do
+  text=$(timeout 10 tesseract "$image" stdout -l "$langs" --psm "$psm" --dpi 300 2>/dev/null |
+    head -c 512 | tr -d '\000-\010\013-\037\177' | tr '\n\t' '  ')
+  [[ -n ${text//[[:space:]]/} ]] && break
+done
+
+rm -f -- "$image"
+text=${text%"${text##*[![:space:]]}"}
+text=${text#"${text%%[![:space:]]*}"}
+
+if [[ $mode == overlay ]]; then
+  payload=$(jq -nc --arg t "$text" '{selection: $t}') || exit 1
+  exec omarchy-shell shell toggle "$plugin" "$payload"
+fi
+
+payload=$(jq -nc --arg t "$text" --argjson x "$x" --argjson y "$y" --argjson w "$w" --argjson h "$h" \
+  '{ocr: $t, region: {x: $x, y: $y, w: $w, h: $h}}') || exit 1
+exec omarchy-shell shell summon "$plugin" "$payload"

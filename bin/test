@@ -39,9 +39,9 @@ for qml in "$root"/src/*.qml; do
   echo "ok - every Text is PlainText in $(basename "$qml") ($texts)"
 done
 
-bash -n "$root/bin/test" "$root/bin/qamus-lookup-selection"
+bash -n "$root/bin/test" "$root/bin/qamus-lookup-selection" "$root/bin/qamus-ocr-lookup"
 if command -v shellcheck >/dev/null; then
-  shellcheck "$root/bin/test" "$root/bin/qamus-lookup-selection"
+  shellcheck "$root/bin/test" "$root/bin/qamus-lookup-selection" "$root/bin/qamus-ocr-lookup"
 fi
 
 if command -v omarchy >/dev/null; then
