@@ -143,7 +143,7 @@ Each entry is `{word, lang, at}`, newest first, one per (word, language), at mos
 
 `Ctrl+S` in the overlay saves the selected word (a suggestion, a recent word or the one being previewed); press it again to remove it. Saved words show a star in the list and the preview, and a short message in the footer ("Saved maison"). The copy-lookup card has a star in its corner that does the same without opening the overlay. The bar card shows "Vocabulary: N words" and an "Open" row (`xdg-open` on the file).
 
-What is saved comes from the same `qamus <word> -l <lang> --offline --json` answer the preview shows (fetched on demand when the word was not previewed yet): the word, the first translation group ("nf — house, home m"), one example pair when the answer has one (`text — translation`), the language and the date.
+What is saved comes from the `qamus <word> -l <lang> --offline --json` answer the preview shows (fetched on demand when the word was not previewed yet): the word, the first translation group ("nf — house, home m"), the language and the date. The example pair (`text — translation`) comes from one more offline call, `qamus <word> -l <lang> --to <other> --offline --json`, made only when you save: the first example of the first sense that has one, else the first of the more-examples list. If that call fails or has none, the word is saved without an example.
 
 The file is `$XDG_DATA_HOME/qamus/vocabulary.tsv` (default `~/.local/share/qamus/vocabulary.tsv`). It is user data, not state, so it lives under the data directory. It is an Anki text file (2.1.55 or newer), plain tab-separated text:
 
@@ -162,6 +162,7 @@ Rules:
 - One note per (word, language); saving a saved word removes it (all its lines).
 - Read with limits: a file over 1 MB is not touched at all (saving is refused with a message), and entries past the 5000th are not counted or added to.
 - **Your edits are safe.** Lines the plugin does not understand (comments, other headers, malformed lines, entries with extra columns, entries past the cap) are kept exactly as they are when it rewrites the file; only lines of notes it adds or removes change. Line endings are written as `\n`. If the file has no `#separator` header, the plugin adds the header block at the top on its next write.
+- If the vocabulary file (or the history file) exists but cannot be read, nothing is written: saving shows "Couldn't read vocabulary file; not saved" and the file is left alone. Only a missing file counts as empty.
 - Writes are atomic (a temporary file, then a rename). Edits you make while the overlay is open are picked up the next time it opens or a card appears; a save made in between would be based on the older copy, so close the file in your editor first.
 
 ## Network and privacy

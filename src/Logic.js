@@ -163,6 +163,7 @@ function repeatsTranslation(translations, pos, gloss) {
 }
 
 function exampleLine(list) {
+  if (!Array.isArray(list)) return ""
   for (var i = 0; i < list.length; i++) {
     var e = list[i]
     if (!e || typeof e.text !== "string" || typeof e.translation !== "string") continue
@@ -772,7 +773,8 @@ function backLine(view) {
 function vocabEntry(view, word, lang) {
   var w = vocabWord(word)
   if (!w || typeof lang !== "string" || !HISTORY_LANG_RE.test(lang)) return null
-  return { word: w, lang: lang, back: backLine(view), example: view && view.example ? view.example : "" }
+  var target = view && view.targetLang ? view.targetLang : targetLang(lang)
+  return { word: w, lang: lang, target: target, back: backLine(view), example: view && view.example ? view.example : "" }
 }
 
 function vocabLine(entry, added) {
@@ -784,7 +786,7 @@ function vocabLine(entry, added) {
 // op: {word, lang, entry (for adding), at}. Returns {doc, result} with result
 // "added" | "removed" | "full" | "invalid" | "toolarge".
 function toggleVocabulary(doc, op) {
-  if (!doc || doc.state !== "ok") return { doc: doc, result: "toolarge" }
+  if (!doc || doc.state !== "ok") return { doc: doc, result: doc && doc.state === "toolarge" ? "toolarge" : "unreadable" }
   var word = vocabWord(op && op.word)
   if (!word || !op || typeof op.lang !== "string" || !HISTORY_LANG_RE.test(op.lang)) return { doc: doc, result: "invalid" }
   var key = vocabKey(word, op.lang)
@@ -802,4 +804,35 @@ function toggleVocabulary(doc, op) {
   var next = { state: "ok", lines: doc.lines.concat([{ raw: vocabLine(op.entry, added), entry: { word: word, lang: op.lang, added: added } }]), count: doc.count + 1 }
   if (serializeVocabulary(next).length > VOCAB_MAX_BYTES) return { doc: doc, result: "full" }
   return { doc: next, result: "added" }
+}
+
+// A file that exists but could not be read must never be written: it would be
+// replaced by what we think is an empty list. Only "not found" means empty.
+// -> "ok" | "missing" | "unreadable"
+function loadState(failed, notFound) {
+  if (!failed) return "ok"
+  return notFound === true ? "missing" : "unreadable"
+}
+
+// The unreadable vocabulary document: saving is refused ("unreadable").
+function unreadableVocabulary() {
+  return { state: "unreadable", lines: [], count: 0 }
+}
+
+// The example pair for a saved note, from
+// `qamus <word> -l <lang> --to <other> --offline --json` (a BilingualEntry):
+// the first pair of the first sense that has one, else more_examples[0].
+// "text \u2014 translation", bounded and single-line; "" when none.
+function entryExample(text, exitCode) {
+  var doc = parseJson(text)
+  if (!doc || exitCode !== 0 || errorOf(doc) || doc.found === false) return ""
+  var sections = Array.isArray(doc.sections) ? doc.sections : []
+  for (var i = 0; i < sections.length; i++) {
+    var senses = sections[i] && Array.isArray(sections[i].senses) ? sections[i].senses : []
+    for (var k = 0; k < senses.length; k++) {
+      var line = senses[k] ? exampleLine(senses[k].examples) : ""
+      if (line) return line
+    }
+  }
+  return exampleLine(doc.more_examples)
 }

@@ -40,5 +40,7 @@
     "one": "Vocabulary: %1 word",
     "other": "Vocabulary: %1 words"
   },
-  "bar.vocabularyOpen": "Open vocabulary"
+  "bar.vocabularyOpen": "Open vocabulary",
+  "vocab.unreadable": "Couldn't read vocabulary file; not saved",
+  "history.unreadable": "Couldn't read history file; not saved"
 }

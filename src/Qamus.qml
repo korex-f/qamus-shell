@@ -60,6 +60,11 @@ Item {
   property bool vocabReady: false
   property var vocabPending: []
   property var vocabFetch: null
+  // Notes waiting for their example fetch: request id -> entry.
+  property var exampleCtx: ({})
+  property int exampleSeq: 0
+  property bool historyBlocked: false
+  property bool historyWarned: false
 
   readonly property var selected: selectedIndex >= 0 && selectedIndex < suggestions.length ? suggestions[selectedIndex] : null
 
@@ -102,7 +107,7 @@ Item {
     saved: root.vocabSaved
     onLooked: function(word, lang) { root.record(word, lang) }
     onShown: root.loadVocabulary()
-    onSaveRequested: function(entry) { root.toggleVocabulary(entry.word, entry.lang, entry) }
+    onSaveRequested: function(entry) { root.addVocabulary(entry) }
   }
 
   property var suggestTracker: Logic.createTracker()
@@ -250,8 +255,19 @@ Item {
       root.vocabFetch = null
       var v = Logic.parsePreview(output, code)
       var entry = v.state === "ok" ? Logic.vocabEntry(v.view, f.word, f.lang) : null
-      if (entry) root.toggleVocabulary(f.word, f.lang, entry)
+      if (entry) root.addVocabulary(entry)
       else root.toast = strings.t("vocab.unavailable")
+      return
+    }
+    if (kind === "example") {
+      var pending = root.exampleCtx[id]
+      if (!pending) return
+      var ctx = root.exampleCtx
+      delete ctx[id]
+      root.exampleCtx = ctx
+      var line = Logic.entryExample(output, code)
+      if (line) pending.example = line
+      root.toggleVocabulary(pending.word, pending.lang, pending)
       return
     }
     if (kind === "suggest") {
@@ -334,11 +350,21 @@ Item {
 
   function saveHistory() {
     if (!root.historyDir) return
+    if (root.historyBlocked) {
+      // The file exists but could not be read: never replace it.
+      if (!root.historyWarned) {
+        root.historyWarned = true
+        root.say(strings.t("history.unreadable"))
+      }
+      return
+    }
     historyFile.setText(Logic.serializeHistory(root.history))
   }
 
   // The file was read (or does not exist yet).
-  function historyLoaded(text) {
+  function historyLoaded(text, state) {
+    root.historyBlocked = state === "unreadable"
+    root.historyWarned = false
     var list = Logic.parseHistory(text)
     var pending = root.historyPending
     root.historyPending = []
@@ -384,8 +410,10 @@ Item {
     id: historyFile
     atomicWrites: true
     printErrors: false
-    onLoaded: root.historyLoaded(String(text() || ""))
-    onLoadFailed: root.historyLoaded("")
+    onLoaded: root.historyLoaded(String(text() || ""), "ok")
+    onLoadFailed: function(error) {
+      root.historyLoaded("", Logic.loadState(true, error === FileViewError.FileNotFound))
+    }
   }
 
   // The previewed word stayed up for a moment: count it as looked up.
@@ -410,8 +438,8 @@ Item {
   }
 
   // The file was read (or does not exist yet): apply what was queued meanwhile.
-  function vocabLoaded(text) {
-    var doc = Logic.parseVocabulary(text)
+  function vocabLoaded(text, state) {
+    var doc = state === "unreadable" ? Logic.unreadableVocabulary() : Logic.parseVocabulary(text)
     var pending = root.vocabPending
     root.vocabPending = []
     root.vocabDoc = doc
@@ -440,8 +468,24 @@ Item {
       root.vocabSaved = Logic.vocabSaved(r.doc)
       vocabFile.setText(Logic.serializeVocabulary(r.doc))
     }
-    var key = { added: "vocab.savedWord", removed: "vocab.removedWord", full: "vocab.full", toolarge: "vocab.tooLarge" }[r.result]
+    var key = { added: "vocab.savedWord", removed: "vocab.removedWord", full: "vocab.full", toolarge: "vocab.tooLarge", unreadable: "vocab.unreadable" }[r.result]
     root.say(key ? strings.t(key).arg(word) : strings.t("vocab.unavailable"))
+  }
+
+  // Save a note: a saved word is removed at once; a new one first gets its
+  // example from the full entry (fetched only now, never for the preview).
+  // A failed or empty fetch saves the note without an example.
+  function addVocabulary(entry) {
+    if (!entry) return
+    if (root.vocabSaved[Logic.vocabKey(entry.word, entry.lang)] === true || root.binState === "missing") {
+      root.toggleVocabulary(entry.word, entry.lang, entry)
+      return
+    }
+    var id = ++root.exampleSeq
+    var ctx = root.exampleCtx
+    ctx[id] = entry
+    root.exampleCtx = ctx
+    root.spawn("example", id, [root.bin, entry.word, "-l", entry.lang, "--to", entry.target, "--offline", "--json"])
   }
 
   // Inline in the overlay, a short notification for the card.
@@ -461,7 +505,7 @@ Item {
     }
     if (root.previewState === "ok" && root.preview) {
       var entry = Logic.vocabEntry(root.preview, item.word, item.lang)
-      if (entry) root.toggleVocabulary(item.word, item.lang, entry)
+      if (entry) root.addVocabulary(entry)
       else root.toast = strings.t("vocab.unavailable")
       return
     }
@@ -484,8 +528,10 @@ Item {
     id: vocabFile
     atomicWrites: true
     printErrors: false
-    onLoaded: root.vocabLoaded(String(text() || ""))
-    onLoadFailed: root.vocabLoaded("")
+    onLoaded: root.vocabLoaded(String(text() || ""), "ok")
+    onLoadFailed: function(error) {
+      root.vocabLoaded("", Logic.loadState(true, error === FileViewError.FileNotFound))
+    }
   }
 
   function select(delta) {

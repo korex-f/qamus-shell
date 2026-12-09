@@ -40,5 +40,7 @@
     "one": "Vocabulaire : %1 mot",
     "other": "Vocabulaire : %1 mots"
   },
-  "bar.vocabularyOpen": "Ouvrir le vocabulaire"
+  "bar.vocabularyOpen": "Ouvrir le vocabulaire",
+  "vocab.unreadable": "Impossible de lire le fichier de vocabulaire ; non enregistré",
+  "history.unreadable": "Impossible de lire le fichier d'historique ; non enregistré"
 }

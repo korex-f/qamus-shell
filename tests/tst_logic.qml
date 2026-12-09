@@ -697,4 +697,54 @@ TestCase {
   function test_vocabDate() {
     compare(Logic.isoDate(new Date(2026, 0, 5).getTime()), "2026-01-05")
   }
+
+  // Trimmed from `qamus house -l en --to fr --offline --json` (qamus 0.1.4).
+  readonly property string houseEntry: '{"schema":2,"query":"house","found":true,"headword":"house","source_lang":"en","target_lang":"fr","sections":[{"pos":"noun","senses":[{"indicator":"archetypal structure","translations":[{"word":"maison","gender":"f"}],"examples":[]},{"indicator":"human abode","translations":[{"word":"maison","gender":"f"}],"examples":[{"text":"Tom is in the house.","translation":"Tom est dans la maison.","source":"tatoeba","matched":"translation"}]}]}],"more_examples":[{"text":"He came to my house.","translation":"Il est venu chez moi.","source":"tatoeba","matched":"headword"}]}'
+
+  function test_entryExample() {
+    compare(Logic.entryExample(houseEntry, 0), "Tom is in the house. \u2014 Tom est dans la maison.")
+    // No sense example: the first more_examples pair.
+    var more = JSON.parse(houseEntry)
+    more.sections[0].senses[1].examples = []
+    compare(Logic.entryExample(JSON.stringify(more), 0), "He came to my house. \u2014 Il est venu chez moi.")
+    more.more_examples = []
+    compare(Logic.entryExample(JSON.stringify(more), 0), "")
+    // Failures and junk save without an example.
+    compare(Logic.entryExample(houseEntry, 2), "")
+    compare(Logic.entryExample("not json", 0), "")
+    compare(Logic.entryExample('{"found":false}', 1), "")
+    compare(Logic.entryExample('{"error":{"kind":"no_pack","message":"x"}}', 0), "")
+    compare(Logic.entryExample('{"sections":[{"senses":[{"examples":[{"text":5,"translation":"x"},null]}]}],"more_examples":"x"}', 0), "")
+    compare(Logic.entryExample("{" + "x".repeat(300000) + "}", 0), "")
+  }
+
+  function test_entryExampleSanitized() {
+    var doc = { sections: [{ senses: [{ examples: [{ text: "a\tb\nc" + "x".repeat(500), translation: "d\u0001e" }] }] }] }
+    var line = Logic.entryExample(JSON.stringify(doc), 0)
+    verify(line.length <= 400)
+    verify(line.indexOf("\t") < 0 && line.indexOf("\n") < 0 && line.indexOf("\u0001") < 0)
+    verify(line.indexOf("a b c") === 0)
+    var e = { word: "house", lang: "en", back: "b", example: line }
+    compare(Logic.vocabLine(e, "2026-01-01").split("\t").length, 5)
+  }
+
+  function test_vocabEntryTarget() {
+    compare(Logic.vocabEntry(houseView, "maison", "fr").target, "en")
+    compare(Logic.vocabEntry(null, "house", "en").target, "fr")
+  }
+
+  function test_loadState() {
+    compare(Logic.loadState(false, false), "ok")
+    compare(Logic.loadState(true, true), "missing")
+    compare(Logic.loadState(true, false), "unreadable")
+    compare(Logic.loadState(true, undefined), "unreadable")
+  }
+
+  function test_unreadableVocabularyNeverWrites() {
+    var doc = Logic.unreadableVocabulary()
+    var r = Logic.toggleVocabulary(doc, { word: "maison", lang: "fr", entry: Logic.vocabEntry(houseView, "maison", "fr"), at: 0 })
+    compare(r.result, "unreadable")
+    compare(r.doc, doc)
+    compare(Logic.toggleVocabulary(Logic.parseVocabulary("x".repeat(1048577)), { word: "a", lang: "en" }).result, "toolarge")
+  }
 }
