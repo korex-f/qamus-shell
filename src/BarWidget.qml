@@ -29,6 +29,11 @@ BarWidget {
   property var recent: []
 
   readonly property string historyDir: Logic.historyDir(Quickshell.env("XDG_STATE_HOME"), Quickshell.env("HOME"))
+  // Saved words (vocabulary.tsv), counted when the card opens.
+  property int vocabCount: 0
+  property bool vocabExists: false
+  readonly property string vocabPath: Logic.vocabularyDir(Quickshell.env("XDG_DATA_HOME"), Quickshell.env("HOME"))
+    ? Logic.vocabularyDir(Quickshell.env("XDG_DATA_HOME"), Quickshell.env("HOME")) + "/vocabulary.tsv" : ""
   readonly property color textColor: Commons.Color.popups.text
   readonly property color dimColor: Qt.rgba(textColor.r, textColor.g, textColor.b, textColor.a * 0.6)
 
@@ -64,7 +69,17 @@ BarWidget {
     root.summon(JSON.stringify({ history: "clear" }))
   }
 
+  function openVocabulary() {
+    if (!root.vocabPath) return
+    root.close()
+    Quickshell.execDetached(["xdg-open", root.vocabPath])
+  }
+
   onPopupOpenChanged: {
+    if (popupOpen && root.vocabPath) {
+      if (vocabFile.path === "") vocabFile.path = root.vocabPath
+      else vocabFile.reload()
+    }
     if (!popupOpen || !root.historyDir) return
     if (historyFile.path === "") historyFile.path = root.historyDir + "/shell-history.json"
     else historyFile.reload()
@@ -77,6 +92,21 @@ BarWidget {
     onFileChanged: reload()
     onLoaded: root.recent = Logic.recentWords(Logic.parseHistory(String(text() || "")), Logic.RECENT_SHOWN)
     onLoadFailed: root.recent = []
+  }
+
+  FileView {
+    id: vocabFile
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: {
+      root.vocabCount = Logic.parseVocabulary(String(text() || "")).count
+      root.vocabExists = true
+    }
+    onLoadFailed: {
+      root.vocabCount = 0
+      root.vocabExists = false
+    }
   }
 
   WidgetButton {
@@ -185,6 +215,25 @@ BarWidget {
         label: strings.t("bar.history")
         checked: root.historyOn
         onToggled: settings.set("history", !root.historyOn)
+      }
+
+      Text {
+        visible: root.vocabExists
+        height: visible ? implicitHeight + Style.space(6) : 0
+        verticalAlignment: Text.AlignVCenter
+        leftPadding: Style.spacing.controlPaddingX
+        textFormat: Text.PlainText
+        text: strings.tn("bar.vocabulary", root.vocabCount).arg(Commons.I18n.formatNumber(root.vocabCount))
+        color: root.dimColor
+        font.family: Style.font.family
+        font.pixelSize: Style.font.bodySmall
+      }
+
+      MenuRow {
+        visible: root.vocabExists
+        height: visible ? Style.spacing.popupRowHeight : 0
+        label: strings.t("bar.vocabularyOpen")
+        onTriggered: root.openVocabulary()
       }
 
       MenuRow {

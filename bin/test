@@ -20,7 +20,7 @@ else
 fi
 
 # Every UI string in the QML exists in en.json and fr.json.
-for key in $(grep -oE 'strings\.t\("[A-Za-z.]*[A-Za-z]"' "$root"/src/*.qml | sed -E 's/.*\("//; s/"$//' | sort -u); do
+for key in $(grep -oE 'strings\.tn?\("[A-Za-z.]*[A-Za-z]"' "$root"/src/*.qml | sed -E 's/.*\("//; s/"$//' | sort -u); do
   for lang in en fr; do
     grep -q "\"$key\"" "$root/i18n/$lang.json" || { echo "missing i18n key $key in $lang.json" >&2; exit 1; }
   done

@@ -11,6 +11,8 @@ A dictionary overlay for the [Omarchy](https://omarchy.org/) shell, built on [qa
 - `Enter` opens the full entry in a floating terminal.
 - Copy a word in any app and a small card appears under the pointer.
 - A "Recent" list of the words you looked up, shown when the query is empty.
+- Save words to a vocabulary file you can import into Anki (`Ctrl+S`, or the star on the copy-lookup card).
+- Misspelled words get a "Did you mean" list (qamus 0.1.5 or newer).
 - An optional bar widget: click for the overlay, right click for the switches and recent words.
 - Follows the Omarchy theme and language (English and French).
 
@@ -20,7 +22,7 @@ The plugin has no dictionary logic of its own. It runs `qamus suggest` and `qamu
 
 | What | Why |
 |---|---|
-| `qamus` 0.1.4 or newer, on the shell's `PATH` | the dictionary. Install options: [github.com/korex-f/qamus#install](https://github.com/korex-f/qamus#install) (AUR, Homebrew, Nix, release packages, cargo) |
+| `qamus` 0.1.4 or newer (0.1.5 for the "Did you mean" list), on the shell's `PATH` | the dictionary. Install options: [github.com/korex-f/qamus#install](https://github.com/korex-f/qamus#install) (AUR, Homebrew, Nix, release packages, cargo) |
 | the en-fr data pack: `qamus data install en-fr` | offline entries |
 | `wl-clipboard` (`wl-copy`, `wl-paste`) | copy a translation, copy lookup, selection key |
 | `jq` | the selection key |
@@ -68,6 +70,7 @@ Inside the overlay:
 | `Down` / `Tab`, `Up` / `Shift+Tab` (also `Ctrl+N` / `Ctrl+P`) | move the selection |
 | `Enter` | open the full entry in a floating terminal and close |
 | `Ctrl+C` or `Ctrl+Y` | copy the first translation with `wl-copy`, then close |
+| `Ctrl+S` | save the selected word to the vocabulary; again on a saved word (marked with a star) removes it |
 | `Ctrl+Delete` | forget the selected recent word (empty query only) |
 | `Ctrl+Shift+Delete` | clear the whole history (empty query only) |
 | `Esc`, click outside | close |
@@ -95,7 +98,7 @@ The icon is dimmed while copy lookup is off, and its tooltip says so. The switch
 
 Copy a word with `Ctrl+C` in any app (double-click it first) and a small card appears just below the mouse pointer: headword, IPA, the first translations and, when it adds something, one short definition. It is looked up offline.
 
-- The card does not take keyboard focus, so your app keeps it. It goes away after about 6 seconds, when the pointer moves away, on the next copy, or on click. Clicking it opens the overlay with the word filled in.
+- The card does not take keyboard focus, so your app keeps it. It goes away after about 6 seconds, when the pointer moves away, on the next copy, or on click. Clicking it opens the overlay with the word filled in. The star in its corner saves the word to the vocabulary (and removes it again) without opening anything.
 - Wayland does not tell the shell where a word is, so the card goes at the pointer.
 - It is on by default. Turn it off with `"copyLookup": false` in this plugin's entry of `~/.config/omarchy/shell.json`, or toggle it from a keybinding (this also shows a short notification):
 
@@ -136,11 +139,37 @@ Each entry is `{word, lang, at}`, newest first, one per (word, language), at mos
   Deleting the file works too.
 - Turn it off with `"history": false` in this plugin's entry of `~/.config/omarchy/shell.json`. Nothing is read or recorded then (an existing file is left alone until you clear it).
 
+## Vocabulary (Anki)
+
+`Ctrl+S` in the overlay saves the selected word (a suggestion, a recent word or the one being previewed); press it again to remove it. Saved words show a star in the list and the preview, and a short message in the footer ("Saved maison"). The copy-lookup card has a star in its corner that does the same without opening the overlay. The bar card shows "Vocabulary: N words" and an "Open" row (`xdg-open` on the file).
+
+What is saved comes from the same `qamus <word> -l <lang> --offline --json` answer the preview shows (fetched on demand when the word was not previewed yet): the word, the first translation group ("nf — house, home m"), one example pair when the answer has one (`text — translation`), the language and the date.
+
+The file is `$XDG_DATA_HOME/qamus/vocabulary.tsv` (default `~/.local/share/qamus/vocabulary.tsv`). It is user data, not state, so it lives under the data directory. It is an Anki text file (2.1.55 or newer), plain tab-separated text:
+
+```
+#separator:tab
+#html:false
+#columns:Front	Back	Example	Lang	Added
+maison	nf — house, home m	Ma maison est grande. — My house is big.	fr	2026-12-09
+```
+
+Import into Anki: `File > Import`, pick `vocabulary.tsv`. The `#separator` and `#columns` header lines set the separator and the column names, so Anki should already have them. Choose the **Basic** note type: map `Front` to Front and `Back` to Back. `Example`, `Lang` and `Added` can be mapped to extra fields of your own note type, or left unmapped (ignored). If your Anki version does not read the `#columns` line, map the columns by position (1 Front, 2 Back, 3 Example, 4 Lang, 5 Added). The format was written from Anki's documented text-file headers; it has not been imported into a real Anki here, so tell us if a version objects. Because it is plain TSV, any spreadsheet or script can read it too.
+
+Rules:
+
+- Fields are cleaned on write: tabs, line breaks and control characters become a space, and fields are capped (word 64, back 300, example 400 characters). A word that starts with `#` is not saved, since Anki would read the line as a comment.
+- One note per (word, language); saving a saved word removes it (all its lines).
+- Read with limits: a file over 1 MB is not touched at all (saving is refused with a message), and entries past the 5000th are not counted or added to.
+- **Your edits are safe.** Lines the plugin does not understand (comments, other headers, malformed lines, entries with extra columns, entries past the cap) are kept exactly as they are when it rewrites the file; only lines of notes it adds or removes change. Line endings are written as `\n`. If the file has no `#separator` header, the plugin adds the header block at the top on its next write.
+- Writes are atomic (a temporary file, then a rename). Edits you make while the overlay is open are picked up the next time it opens or a card appears; a save made in between would be based on the older copy, so close the file in your editor first.
+
 ## Network and privacy
 
 - The plugin always calls qamus with `suggest` or `--offline`, so it never reaches the network. qamus's online fallback (`qamus <word>` without `--offline`) is never used here.
 - The clipboard is only read for copy lookup, under the rules above, and is never logged or saved.
 - History is local only (see above) and can be switched off.
+- The vocabulary file is local only. It is written only when you save a word, never sent anywhere, and never created before your first save beyond its folder.
 - All text from qamus is treated as untrusted: output over 256 KB is ignored, lists and strings are capped, control characters are removed, and everything is shown as plain text.
 
 ## Remove
@@ -154,6 +183,7 @@ Then delete the block between `-- qamus: begin` and `-- qamus: end` from `~/.con
 Optional cleanup:
 
 - the history: `rm ~/.local/state/qamus/shell-history.json`
+- your vocabulary (kept on removal on purpose): `~/.local/share/qamus/vocabulary.tsv`
 - the dictionary data: `qamus data remove en-fr`
 - qamus itself: uninstall it with the package manager you installed it with.
 

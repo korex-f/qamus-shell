@@ -40,6 +40,15 @@ Item {
   // The user acted on the card for this word (the overlay records it in its history).
   // A card that merely appears records nothing.
   signal looked(string word, string lang)
+  // The card appeared (the overlay refreshes the saved words), and the user
+  // clicked the star: toggle this note in the vocabulary (no overlay).
+  signal shown()
+  signal saveRequested(var entry)
+
+  // Saved words as {lang\0word: true}, from the overlay; the note of the shown card.
+  property var saved: ({})
+  property var cardEntry: null
+  readonly property bool cardSaved: cardEntry !== null && saved[Logic.vocabKey(cardEntry.word, cardEntry.lang)] === true
 
   property string lastWord: ""
   property real lastAt: 0
@@ -170,6 +179,7 @@ Item {
       var card = parsed.state === "ok" ? Logic.popupModel(parsed.view) : null
       if (!card || !root.pendingPointer) return
       root.model = card
+      root.cardEntry = root.lookTarget ? Logic.vocabEntry(parsed.view, root.lookTarget.word, root.lookTarget.lang) : null
       root.origin = root.pendingPointer
       root.spawn("monitors", id, ["hyprctl", "monitors", "-j"])
     } else if (kind === "monitors") {
@@ -187,6 +197,7 @@ Item {
     root.revealed = false
     root.showing = true
     hideTimer.restart()
+    root.shown()
     Qt.callLater(function() { root.revealed = root.showing })
   }
 
@@ -207,6 +218,14 @@ Item {
   }
 
   onSuspendedChanged: if (suspended) root.reset()
+
+  // The star: record the word (the user acted on it) and toggle it in the vocabulary.
+  function toggleSaved() {
+    if (!root.cardEntry) return
+    root.looked(root.cardEntry.word, root.cardEntry.lang)
+    root.saveRequested(root.cardEntry)
+    hideTimer.restart()
+  }
 
   function openFull() {
     var word = root.model ? root.model.headword : ""
@@ -309,13 +328,42 @@ Item {
         onClicked: root.openFull()
       }
 
+      Item {
+        id: starTarget
+        z: 1
+        visible: root.cardEntry !== null
+        width: Style.space(26)
+        height: Style.space(26)
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.rightMargin: card.contentRightInset
+        anchors.topMargin: card.contentTopInset
+
+        Text {
+          textFormat: Text.PlainText
+          anchors.centerIn: parent
+          text: root.cardSaved ? "\u2605" : "\u2606"
+          color: Commons.Color.menu.text
+          opacity: root.cardSaved || starMouse.containsMouse ? 1 : 0.6
+          font.family: Style.font.menuFamily
+          font.pixelSize: Style.font.heading
+        }
+        MouseArea {
+          id: starMouse
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onClicked: root.toggleSaved()
+        }
+      }
+
       Column {
         id: content
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.leftMargin: card.contentLeftInset
-        anchors.rightMargin: card.contentRightInset
+        anchors.rightMargin: card.contentRightInset + Style.space(26)
         anchors.topMargin: card.contentTopInset
         spacing: Style.space(4)
 

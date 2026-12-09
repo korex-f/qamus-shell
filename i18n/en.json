@@ -27,5 +27,18 @@
   "bar.tooltipOff": "qamus dictionary (copy lookup off)",
   "bar.copyLookup": "Copy lookup",
   "bar.history": "History",
-  "bar.clearHistory": "Clear history"
+  "bar.clearHistory": "Clear history",
+  "didYouMean": "Did you mean",
+  "footer.save": "Ctrl+S: save",
+  "vocab.saved": "saved",
+  "vocab.savedWord": "Saved %1",
+  "vocab.removedWord": "Removed %1",
+  "vocab.full": "Vocabulary is full",
+  "vocab.tooLarge": "Vocabulary file is too large; left untouched",
+  "vocab.unavailable": "Could not save this word",
+  "bar.vocabulary": {
+    "one": "Vocabulary: %1 word",
+    "other": "Vocabulary: %1 words"
+  },
+  "bar.vocabularyOpen": "Open vocabulary"
 }

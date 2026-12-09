@@ -27,5 +27,18 @@
   "bar.tooltipOff": "Dictionnaire qamus (recherche à la copie désactivée)",
   "bar.copyLookup": "Recherche à la copie",
   "bar.history": "Historique",
-  "bar.clearHistory": "Effacer l'historique"
+  "bar.clearHistory": "Effacer l'historique",
+  "didYouMean": "Vouliez-vous dire",
+  "footer.save": "Ctrl+S : enregistrer",
+  "vocab.saved": "enregistré",
+  "vocab.savedWord": "%1 enregistré",
+  "vocab.removedWord": "%1 retiré",
+  "vocab.full": "Le vocabulaire est plein",
+  "vocab.tooLarge": "Le fichier de vocabulaire est trop gros ; laissé intact",
+  "vocab.unavailable": "Impossible d'enregistrer ce mot",
+  "bar.vocabulary": {
+    "one": "Vocabulaire : %1 mot",
+    "other": "Vocabulaire : %1 mots"
+  },
+  "bar.vocabularyOpen": "Ouvrir le vocabulaire"
 }

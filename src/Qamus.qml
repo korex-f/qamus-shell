@@ -51,6 +51,16 @@ Item {
   property var historyPending: []
   readonly property string historyDir: Logic.historyDir(Quickshell.env("XDG_STATE_HOME"), Quickshell.env("HOME"))
 
+  // Vocabulary (saved words, an Anki text file): $XDG_DATA_HOME/qamus/vocabulary.tsv.
+  // User data, written only on an explicit save; read when the overlay opens
+  // or a copy-lookup card appears. Unknown lines are kept as they are.
+  readonly property string vocabDir: Logic.vocabularyDir(Quickshell.env("XDG_DATA_HOME"), Quickshell.env("HOME"))
+  property var vocabDoc: null
+  property var vocabSaved: ({})
+  property bool vocabReady: false
+  property var vocabPending: []
+  property var vocabFetch: null
+
   readonly property var selected: selectedIndex >= 0 && selectedIndex < suggestions.length ? suggestions[selectedIndex] : null
 
   // Shares the [menu] surface tokens, as Emojis does.
@@ -89,11 +99,15 @@ Item {
     bin: root.bin
     pluginId: root.pluginId
     suspended: root.opened
+    saved: root.vocabSaved
     onLooked: function(word, lang) { root.record(word, lang) }
+    onShown: root.loadVocabulary()
+    onSaveRequested: function(entry) { root.toggleVocabulary(entry.word, entry.lang, entry) }
   }
 
   property var suggestTracker: Logic.createTracker()
   property var previewTracker: Logic.createTracker()
+  property var vocabTracker: Logic.createTracker()
   property var suggestProc: null
   property var previewProc: null
 
@@ -113,6 +127,7 @@ Item {
     root.opened = true
     root.toast = ""
     root.checkBinary()
+    root.loadVocabulary()
     input.text = payload.query
     root.query = payload.query
     root.resetResults()
@@ -149,6 +164,8 @@ Item {
     root.killProc(root.previewProc)
     root.suggestProc = null
     root.previewProc = null
+    vocabTracker.cancel()
+    root.vocabFetch = null
   }
 
   function killProc(proc) {
@@ -225,6 +242,16 @@ Item {
     if (kind === "check") {
       root.binState = code === 0 ? "ok" : "missing"
       if (code === 0 && root.opened && root.query && root.suggestState === "idle") root.runSuggest()
+      return
+    }
+    if (kind === "vocab") {
+      var f = root.vocabFetch
+      if (!f || !vocabTracker.isCurrent(id)) return
+      root.vocabFetch = null
+      var v = Logic.parsePreview(output, code)
+      var entry = v.state === "ok" ? Logic.vocabEntry(v.view, f.word, f.lang) : null
+      if (entry) root.toggleVocabulary(f.word, f.lang, entry)
+      else root.toast = strings.t("vocab.unavailable")
       return
     }
     if (kind === "suggest") {
@@ -371,11 +398,102 @@ Item {
     }
   }
 
+  // ------------------------------------------------------------ vocabulary
+
+  function loadVocabulary() {
+    if (!root.vocabDir) return
+    if (vocabFile.path === "") {
+      if (!vocabMkdir.running) vocabMkdir.running = true
+    } else {
+      vocabFile.reload()
+    }
+  }
+
+  // The file was read (or does not exist yet): apply what was queued meanwhile.
+  function vocabLoaded(text) {
+    var doc = Logic.parseVocabulary(text)
+    var pending = root.vocabPending
+    root.vocabPending = []
+    root.vocabDoc = doc
+    root.vocabReady = true
+    root.vocabSaved = Logic.vocabSaved(doc)
+    for (var i = 0; i < pending.length; i++) root.toggleVocabulary(pending[i].word, pending[i].lang, pending[i].entry)
+  }
+
+  function notify(text) {
+    Quickshell.execDetached(["omarchy-notification-send", "--transient", "-t", "1500", "qamus", text])
+  }
+
+  // Save the word, or remove it when it is saved already.
+  function toggleVocabulary(word, lang, entry) {
+    if (!root.vocabDir) { root.say(strings.t("vocab.unavailable")); return }
+    if (!root.vocabReady) {
+      var queue = root.vocabPending.slice()
+      queue.push({ word: word, lang: lang, entry: entry })
+      root.vocabPending = queue.slice(-20)
+      root.loadVocabulary()
+      return
+    }
+    var r = Logic.toggleVocabulary(root.vocabDoc, { word: word, lang: lang, entry: entry, at: Date.now() })
+    if (r.result === "added" || r.result === "removed") {
+      root.vocabDoc = r.doc
+      root.vocabSaved = Logic.vocabSaved(r.doc)
+      vocabFile.setText(Logic.serializeVocabulary(r.doc))
+    }
+    var key = { added: "vocab.savedWord", removed: "vocab.removedWord", full: "vocab.full", toolarge: "vocab.tooLarge" }[r.result]
+    root.say(key ? strings.t(key).arg(word) : strings.t("vocab.unavailable"))
+  }
+
+  // Inline in the overlay, a short notification for the card.
+  function say(text) {
+    if (root.opened) root.toast = text
+    else root.notify(text)
+  }
+
+  // Ctrl+S: toggle the selected word. The entry comes from the preview when
+  // it is the selected word's, else it is fetched with the same offline command.
+  function saveSelected() {
+    var item = root.selected
+    if (!item) return
+    if (root.vocabSaved[Logic.vocabKey(item.word, item.lang)] === true) {
+      root.toggleVocabulary(item.word, item.lang, null)
+      return
+    }
+    if (root.previewState === "ok" && root.preview) {
+      var entry = Logic.vocabEntry(root.preview, item.word, item.lang)
+      if (entry) root.toggleVocabulary(item.word, item.lang, entry)
+      else root.toast = strings.t("vocab.unavailable")
+      return
+    }
+    if (root.binState === "missing") return
+    var id = vocabTracker.begin()
+    root.vocabFetch = { word: item.word, lang: item.lang }
+    root.spawn("vocab", id, [root.bin, item.word, "-l", item.lang, "--offline", "--json"])
+  }
+
+  Process {
+    id: vocabMkdir
+    command: ["mkdir", "-p", "--", root.vocabDir]
+    onExited: {
+      vocabFile.path = root.vocabDir + "/vocabulary.tsv"
+      vocabFile.reload()
+    }
+  }
+
+  FileView {
+    id: vocabFile
+    atomicWrites: true
+    printErrors: false
+    onLoaded: root.vocabLoaded(String(text() || ""))
+    onLoadFailed: root.vocabLoaded("")
+  }
+
   function select(delta) {
     var count = root.suggestions.length
     if (count === 0) return
     root.selectedIndex = Logic.moveIndex(root.selectedIndex, delta, count)
     dwellTimer.stop()
+    root.toast = ""
     root.preview = null
     root.previewState = "loading"
     previewDebounce.restart()
@@ -554,6 +672,8 @@ Item {
               } else if (ctrl && event.key === Qt.Key_Delete && root.historyMode) {
                 if (event.modifiers & Qt.ShiftModifier) root.clearHistory()
                 else root.forgetSelected()
+              } else if (ctrl && event.key === Qt.Key_S) {
+                root.saveSelected()
               } else if (ctrl && (event.key === Qt.Key_C || event.key === Qt.Key_Y)) {
                 root.copyTranslation()
               } else {
@@ -618,51 +738,88 @@ Item {
               model: root.suggestions
               boundsBehavior: Flickable.StopAtBounds
 
-              delegate: Rectangle {
+              delegate: Item {
+                id: entryItem
                 required property int index
                 required property var modelData
                 readonly property bool current: index === root.selectedIndex
+                readonly property bool fuzzyHeader: Logic.fuzzyHeaderAt(root.suggestions, index)
+                readonly property bool saved: root.vocabSaved[Logic.vocabKey(modelData.word, modelData.lang)] === true
 
                 width: list.width
-                height: root.rowHeight
-                radius: root.cornerRadius
-                color: current ? root.selectedBackground : "transparent"
+                height: root.rowHeight + (fuzzyHeader ? didYouMean.implicitHeight + Style.space(4) : 0)
 
                 Text {
+                  id: didYouMean
                   textFormat: Text.PlainText
+                  visible: entryItem.fuzzyHeader
                   anchors.left: parent.left
                   anchors.leftMargin: Style.space(8)
-                  anchors.right: tag.left
-                  anchors.rightMargin: Style.space(6)
-                  anchors.verticalCenter: parent.verticalCenter
-                  text: parent.modelData.word
-                  color: parent.current ? root.selectedText : root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.title
-                  elide: Text.ElideRight
-                }
-                Text {
-                  id: tag
-                  textFormat: Text.PlainText
-                  anchors.right: parent.right
-                  anchors.rightMargin: Style.space(8)
-                  anchors.verticalCenter: parent.verticalCenter
-                  text: strings.t("lang." + parent.modelData.lang, parent.modelData.lang.toUpperCase())
-                  color: parent.current ? root.selectedText : root.foreground
-                  opacity: 0.6
+                  anchors.top: parent.top
+                  anchors.topMargin: Style.space(2)
+                  text: strings.t("didYouMean")
+                  color: root.foreground
+                  opacity: 0.55
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
+                }
+
+                Rectangle {
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.bottom: parent.bottom
+                  height: root.rowHeight
+                  radius: root.cornerRadius
+                  color: entryItem.current ? root.selectedBackground : "transparent"
+
+                  Text {
+                    textFormat: Text.PlainText
+                    anchors.left: parent.left
+                    anchors.leftMargin: Style.space(8)
+                    anchors.right: star.visible ? star.left : tag.left
+                    anchors.rightMargin: Style.space(6)
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: entryItem.modelData.word
+                    color: entryItem.current ? root.selectedText : root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.title
+                    elide: Text.ElideRight
+                  }
+                  Text {
+                    id: star
+                    textFormat: Text.PlainText
+                    visible: entryItem.saved
+                    anchors.right: tag.left
+                    anchors.rightMargin: Style.space(6)
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "\u2605"
+                    color: entryItem.current ? root.selectedText : root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                  Text {
+                    id: tag
+                    textFormat: Text.PlainText
+                    anchors.right: parent.right
+                    anchors.rightMargin: Style.space(8)
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: strings.t("lang." + entryItem.modelData.lang, entryItem.modelData.lang.toUpperCase())
+                    color: entryItem.current ? root.selectedText : root.foreground
+                    opacity: 0.6
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
                 }
 
                 MouseArea {
                   anchors.fill: parent
                   onClicked: {
-                    root.selectedIndex = index
+                    root.selectedIndex = entryItem.index
                     root.runPreview()
                     input.forceActiveFocus()
                   }
                   onDoubleClicked: {
-                    root.selectedIndex = index
+                    root.selectedIndex = entryItem.index
                     root.openFull()
                   }
                 }
@@ -705,15 +862,31 @@ Item {
                 width: previewArea.width
                 spacing: Style.space(6)
 
-                Text {
-                  textFormat: Text.PlainText
+                Row {
                   width: parent.width
-                  text: root.preview ? root.preview.headword : ""
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.heading
-                  font.bold: true
-                  elide: Text.ElideRight
+                  spacing: Style.space(8)
+                  Text {
+                    id: previewHeadword
+                    textFormat: Text.PlainText
+                    width: Math.min(implicitWidth, parent.width - (savedTag.visible ? savedTag.width + Style.space(8) : 0))
+                    text: root.preview ? root.preview.headword : ""
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.heading
+                    font.bold: true
+                    elide: Text.ElideRight
+                  }
+                  Text {
+                    id: savedTag
+                    textFormat: Text.PlainText
+                    visible: root.selected !== null && root.vocabSaved[Logic.vocabKey(root.selected.word, root.selected.lang)] === true
+                    anchors.verticalCenter: previewHeadword.verticalCenter
+                    text: "\u2605 " + strings.t("vocab.saved")
+                    color: root.foreground
+                    opacity: 0.6
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                  }
                 }
                 Text {
                   textFormat: Text.PlainText
@@ -817,8 +990,8 @@ Item {
           textFormat: Text.PlainText
           width: parent.width
           text: root.toast !== "" ? root.toast
-            : root.historyMode ? strings.t("footer.open") + "   " + strings.t("footer.forget") + "   " + strings.t("footer.clearAll") + "   " + strings.t("footer.close")
-            : strings.t("footer.open") + "   " + strings.t("footer.copy") + "   " + strings.t("footer.close")
+            : root.historyMode ? strings.t("footer.open") + "   " + strings.t("footer.save") + "   " + strings.t("footer.forget") + "   " + strings.t("footer.clearAll") + "   " + strings.t("footer.close")
+            : strings.t("footer.open") + "   " + strings.t("footer.copy") + "   " + strings.t("footer.save") + "   " + strings.t("footer.close")
           color: root.foreground
           opacity: root.toast !== "" ? 0.9 : 0.5
           font.family: root.fontFamily
