@@ -59,7 +59,7 @@ end
 | Keys | Action |
 |---|---|
 | `SUPER` + `CTRL` + `Q` | toggle the dictionary |
-| `SUPER` + `CTRL` + `ALT` + `O` | OCR lookup: drag a box around text anywhere on screen and a card appears under it (see below) |
+| `SUPER` + `ALT` + `Q` | OCR lookup: drag a box around text anywhere on screen and a card appears under it (see below) |
 | `SUPER` + `SHIFT` + `CTRL` + `Q` | open it with the highlighted text (primary selection) as the query, only when it looks like a word or short phrase (same filter as the copy lookup) and no password manager marked it; otherwise it opens empty |
 
 Check that they are free on your setup with `omarchy menu keybindings --print`. To use other keys, copy the `o.bind` lines from `hypr/qamus.lua` into `bindings.lua`.
@@ -119,7 +119,7 @@ Privacy rules, because the clipboard can hold passwords:
 
 ## OCR lookup
 
-For text you cannot copy (an image, a PDF, a video, a stubborn app): press `SUPER` + `CTRL` + `ALT` + `O`, drag a box around the word, and the same small card as the copy lookup appears just under the box (above it when there is no room below). `Esc` cancels the selection.
+For text you cannot copy (an image, a PDF, a video, a stubborn app): press `SUPER` + `ALT` + `Q`, drag a box around the word, and the same small card as the copy lookup appears just under the box (above it when there is no room below). `Esc` cancels the selection.
 
 - `bin/qamus-ocr-lookup` freezes the screen with `hyprpicker` when it is installed (as `omarchy capture text` does), asks `slurp` for the region, captures it with `grim` and reads it with `tesseract` (`--psm 7`, one line; a region with several lines falls back to `--psm 6`). Languages are `eng+fra` when both `tesseract-data-eng` and `tesseract-data-fra` are installed, else `eng`; set `QAMUS_OCR_LANGS` (for example `fra`) to force others.
 - The recognised text goes through the same strict filter as the copy lookup (at most 48 characters and 3 words, letters only), then `qamus suggest` and an offline lookup. When nothing passes you get a notification "No word recognised"; for text that is not a dictionary word, "Not found: X", with a "Did you mean" suggestion when qamus 0.1.5 has one.
