@@ -18,7 +18,7 @@ var MAX_SYNONYMS = 8
 var MAX_MESSAGE = 240
 
 var LANG_RE = /^[a-z]{2,3}(-[A-Za-z0-9]{1,8})?$/
-var MATCHES = { exact: true, inflection: true, prefix: true }
+var MATCHES = { exact: true, inflection: true, prefix: true, fuzzy: true }
 var POPUP_COMMANDS = { toggle: true, on: true, off: true }
 var HISTORY_COMMANDS = { clear: true }
 var GENDERS = { "m": true, "f": true, "pl": true, "m/f": true, "n": true, "m pl": true, "f pl": true, "m/f pl": true, "n pl": true }
@@ -162,9 +162,20 @@ function repeatsTranslation(translations, pos, gloss) {
   return false
 }
 
+function exampleLine(list) {
+  for (var i = 0; i < list.length; i++) {
+    var e = list[i]
+    if (!e || typeof e.text !== "string" || typeof e.translation !== "string") continue
+    var text = clean(e.text, 190)
+    var tr = clean(e.translation, 190)
+    if (text && tr) return text + " \u2014 " + tr
+  }
+  return ""
+}
+
 function buildView(doc) {
   var cards = doc.cards
-  var view = { headword: "", lang: "", ipa: "", targetLang: "", translations: [], definitions: [], synonyms: [], notice: clean(doc.notice, MAX_MESSAGE) }
+  var view = { headword: "", lang: "", ipa: "", targetLang: "", translations: [], example: "", definitions: [], synonyms: [], notice: clean(doc.notice, MAX_MESSAGE) }
 
   var def = firstCard(cards, "definition")
   if (def) {
@@ -190,6 +201,8 @@ function buildView(doc) {
         var gender = typeof t.gender === "string" && GENDERS[t.gender] ? t.gender : ""
         items.push({ word: word, gender: gender })
       }
+      // Optional (additive) examples on a group: [{text, translation}].
+      if (!view.example && Array.isArray(grp.examples)) view.example = exampleLine(grp.examples)
       if (items.length)
         view.translations.push({ pos: clean(grp.pos_label, 32), indicator: clean(grp.indicator, 60), items: items })
     }
@@ -628,4 +641,165 @@ function recentWords(list, count) {
 function openPayload(word) {
   var w = clean(word, MAX_QUERY)
   return canLookup(w) ? JSON.stringify({ query: w }) : "{}"
+}
+
+// ------------------------------------------------------- fuzzy suggestions
+
+// qamus 0.1.5 returns matched "fuzzy" items when nothing else matches. The
+// overlay shows a "Did you mean" header above the first one of a run.
+function fuzzyHeaderAt(list, index) {
+  if (!Array.isArray(list) || index < 0 || index >= list.length) return false
+  if (!list[index] || list[index].matched !== "fuzzy") return false
+  return index === 0 || !list[index - 1] || list[index - 1].matched !== "fuzzy"
+}
+
+// ------------------------------------------------------------ vocabulary
+//
+// Saved words, an Anki text file: $XDG_DATA_HOME/qamus/vocabulary.tsv (user
+// data, not state). Header lines, then one tab-separated note per line:
+// Front (word), Back (translation line), Example, Lang, Added (YYYY-MM-DD).
+// The file is untrusted on read and the user may edit it by hand, so a parsed
+// document keeps every line it does not understand (comments, other headers,
+// malformed lines, entries past the cap, extra columns) exactly as it was and
+// writes them back untouched; only lines of entries we add or remove change.
+
+var VOCAB_MAX_BYTES = 1048576
+var VOCAB_MAX_ENTRIES = 5000
+var VOCAB_MAX_WORD = 64
+var VOCAB_MAX_BACK = 300
+var VOCAB_MAX_EXAMPLE = 400
+var VOCAB_HEADER = ["#separator:tab", "#html:false", "#columns:Front\tBack\tExample\tLang\tAdded"]
+var VOCAB_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+
+// $XDG_DATA_HOME must be absolute (XDG spec); otherwise ~/.local/share.
+function vocabularyDir(dataHome, home) {
+  var base = ""
+  if (typeof dataHome === "string" && dataHome.charAt(0) === "/") base = dataHome.replace(/\/+$/, "")
+  else if (typeof home === "string" && home.charAt(0) === "/") base = home.replace(/\/+$/, "") + "/.local/share"
+  return base ? base + "/qamus" : ""
+}
+
+function vocabKey(word, lang) {
+  return lang + "\u0000" + word
+}
+
+function isoDate(ms) {
+  var d = new Date(typeof ms === "number" && isFinite(ms) ? ms : 0)
+  function two(n) { return (n < 10 ? "0" : "") + n }
+  return d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate())
+}
+
+// A word that can be stored: sanitized, at most 64 characters, not a comment.
+function vocabWord(value) {
+  if (typeof value !== "string") return ""
+  var w = clean(value, VOCAB_MAX_WORD + 1)
+  if (!canLookup(w) || w.length > VOCAB_MAX_WORD || w.charAt(0) === "#") return ""
+  return w
+}
+
+// One line of the file -> {word, lang, added} or null (not a valid note).
+function parseVocabularyLine(line) {
+  if (line.length === 0 || line.charAt(0) === "#") return null
+  var f = line.split("\t")
+  if (f.length < 5) return null
+  var word = vocabWord(f[0])
+  if (!word || word !== f[0] || !HISTORY_LANG_RE.test(f[3]) || !VOCAB_DATE_RE.test(f[4])) return null
+  return { word: word, lang: f[3], added: f[4] }
+}
+
+// File text -> {state: "ok"|"toolarge", lines: [{raw, entry}], count}.
+// A file over 1 MB is not read at all (and so never rewritten). Entries past
+// 5000 stay as plain lines.
+function parseVocabulary(text) {
+  var doc = { state: "ok", lines: [], count: 0 }
+  if (typeof text !== "string" || text.length === 0) return doc
+  if (text.length > VOCAB_MAX_BYTES) { doc.state = "toolarge"; return doc }
+  var raws = text.split("\n")
+  if (raws[raws.length - 1] === "") raws.pop()
+  for (var i = 0; i < raws.length; i++) {
+    var raw = raws[i].replace(/\r$/, "")
+    var entry = doc.count < VOCAB_MAX_ENTRIES ? parseVocabularyLine(raw) : null
+    if (entry) doc.count++
+    doc.lines.push({ raw: raw, entry: entry })
+  }
+  return doc
+}
+
+// Document -> file text. The Anki header is added when the file has none.
+function serializeVocabulary(doc) {
+  var out = []
+  var hasHeader = false
+  for (var i = 0; i < doc.lines.length; i++) {
+    if (doc.lines[i].raw.indexOf("#separator:") === 0) hasHeader = true
+    out.push(doc.lines[i].raw)
+  }
+  if (!hasHeader) out = VOCAB_HEADER.concat(out)
+  return out.join("\n") + "\n"
+}
+
+// Map (lang, word) -> true, for saved markers.
+function vocabSaved(doc) {
+  var map = {}
+  if (!doc || !Array.isArray(doc.lines)) return map
+  for (var i = 0; i < doc.lines.length; i++) {
+    var e = doc.lines[i].entry
+    if (e) map[vocabKey(e.word, e.lang)] = true
+  }
+  return map
+}
+
+// Back: first translation group as "nf \u2014 house, home m" (the pos label
+// shortened), else the first definition. Example: view.example or "".
+var POS_SHORT = { "noun": "n", "masculine noun": "nm", "feminine noun": "nf", "plural noun": "npl",
+  "verb": "v", "transitive verb": "vt", "intransitive verb": "vi", "adjective": "adj", "adverb": "adv",
+  "preposition": "prep", "conjunction": "conj", "pronoun": "pron", "interjection": "interj" }
+
+function backLine(view) {
+  if (!view) return ""
+  if (view.translations && view.translations.length) {
+    var g = view.translations[0]
+    var items = []
+    for (var i = 0; i < g.items.length; i++) items.push(g.items[i].word + (g.items[i].gender ? " " + g.items[i].gender : ""))
+    var pos = POS_SHORT.hasOwnProperty(g.pos) ? POS_SHORT[g.pos] : g.pos
+    return (pos ? pos + " \u2014 " : "") + items.join(", ")
+  }
+  if (view.definitions && view.definitions.length) return view.definitions[0].gloss
+  return ""
+}
+
+// A note to save, from a buildView() result. `word` is the word the user
+// picked (a suggestion), which is also the key of the saved marker.
+function vocabEntry(view, word, lang) {
+  var w = vocabWord(word)
+  if (!w || typeof lang !== "string" || !HISTORY_LANG_RE.test(lang)) return null
+  return { word: w, lang: lang, back: backLine(view), example: view && view.example ? view.example : "" }
+}
+
+function vocabLine(entry, added) {
+  return [clean(entry.word, VOCAB_MAX_WORD), clean(entry.back, VOCAB_MAX_BACK), clean(entry.example, VOCAB_MAX_EXAMPLE),
+    entry.lang, added].join("\t")
+}
+
+// Toggle (word, lang): saved -> removed (every line of it), else appended.
+// op: {word, lang, entry (for adding), at}. Returns {doc, result} with result
+// "added" | "removed" | "full" | "invalid" | "toolarge".
+function toggleVocabulary(doc, op) {
+  if (!doc || doc.state !== "ok") return { doc: doc, result: "toolarge" }
+  var word = vocabWord(op && op.word)
+  if (!word || !op || typeof op.lang !== "string" || !HISTORY_LANG_RE.test(op.lang)) return { doc: doc, result: "invalid" }
+  var key = vocabKey(word, op.lang)
+  var kept = []
+  var found = false
+  for (var i = 0; i < doc.lines.length; i++) {
+    var e = doc.lines[i].entry
+    if (e && vocabKey(e.word, e.lang) === key) found = true
+    else kept.push(doc.lines[i])
+  }
+  if (found) return { doc: { state: "ok", lines: kept, count: doc.count - (doc.lines.length - kept.length) }, result: "removed" }
+  if (!op.entry || vocabKey(op.entry.word, op.entry.lang) !== key) return { doc: doc, result: "invalid" }
+  if (doc.count >= VOCAB_MAX_ENTRIES) return { doc: doc, result: "full" }
+  var added = isoDate(op.at)
+  var next = { state: "ok", lines: doc.lines.concat([{ raw: vocabLine(op.entry, added), entry: { word: word, lang: op.lang, added: added } }]), count: doc.count + 1 }
+  if (serializeVocabulary(next).length > VOCAB_MAX_BYTES) return { doc: doc, result: "full" }
+  return { doc: next, result: "added" }
 }

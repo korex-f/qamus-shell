@@ -558,4 +558,143 @@ TestCase {
     compare(Logic.openPayload(""), "{}")
     compare(Logic.parsePayload(Logic.openPayload("it's <b>")).query, "it's <b>")
   }
+
+  function test_fuzzySuggestions() {
+    var r = Logic.parseSuggestions(JSON.stringify({ suggestions: [
+      { word: "maison", lang: "fr", matched: "fuzzy" }, { word: "maisons", lang: "fr", matched: "fuzzy" }] }), 0)
+    compare(r.suggestions[0].matched, "fuzzy")
+    verify(Logic.fuzzyHeaderAt(r.suggestions, 0))
+    verify(!Logic.fuzzyHeaderAt(r.suggestions, 1))
+    var mixed = [{ matched: "prefix" }, { matched: "fuzzy" }, { matched: "fuzzy" }]
+    verify(!Logic.fuzzyHeaderAt(mixed, 0))
+    verify(Logic.fuzzyHeaderAt(mixed, 1))
+    verify(!Logic.fuzzyHeaderAt(mixed, 5))
+    verify(!Logic.fuzzyHeaderAt(null, 0))
+  }
+
+  function test_copyTargetIgnoresFuzzy() {
+    var fuzzy = Logic.parseSuggestions('{"suggestions":[{"word":"maison","lang":"fr","matched":"fuzzy"}]}', 0)
+    compare(Logic.copyTarget(fuzzy), null)
+    var prefix = Logic.parseSuggestions('{"suggestions":[{"word":"maison","lang":"fr","matched":"prefix"}]}', 0)
+    compare(Logic.copyTarget(prefix), null)
+    verify(Logic.copyTarget(Logic.parseSuggestions('{"suggestions":[{"word":"ran","lang":"en","matched":"inflection"}]}', 0)) !== null)
+  }
+
+  readonly property var houseView: Logic.parsePreview(JSON.stringify({
+    schema: 2, query: "maison", found: true,
+    cards: [
+      { kind: "definition", lang: "fr", headword: "maison", senses: [{ pos_label: "feminine noun", gloss: "dwelling" }] },
+      { kind: "translation", source_lang: "fr", target_lang: "en",
+        senses: [{ pos_label: "feminine noun", translations: [{ word: "house" }, { word: "home", gender: "m" }],
+                   examples: [{ text: "Ma maison est grande.", translation: "My house is big." }] }] }
+    ] }), 0).view
+
+  function test_vocabDir() {
+    compare(Logic.vocabularyDir("/data", "/home/u"), "/data/qamus")
+    compare(Logic.vocabularyDir("rel", "/home/u"), "/home/u/.local/share/qamus")
+    compare(Logic.vocabularyDir("", ""), "")
+  }
+
+  function test_vocabEntryFromView() {
+    var e = Logic.vocabEntry(houseView, "maison", "fr")
+    compare(e.back, "nf \u2014 house, home m")
+    compare(e.example, "Ma maison est grande. \u2014 My house is big.")
+    compare(e.word, "maison")
+    compare(Logic.vocabEntry(houseView, "#x", "fr"), null)
+    compare(Logic.vocabEntry(houseView, "--x", "fr"), null)
+    compare(Logic.vocabEntry(houseView, "x".repeat(65), "fr"), null)
+    compare(Logic.vocabEntry(houseView, "maison", "FR"), null)
+    compare(Logic.vocabEntry(null, "maison", "fr").back, "")
+  }
+
+  function toggled(doc, word, lang, now) {
+    return Logic.toggleVocabulary(doc, { word: word, lang: lang, entry: Logic.vocabEntry(houseView, word, lang), at: now })
+  }
+
+  function test_vocabRoundTrip() {
+    var empty = Logic.parseVocabulary("")
+    compare(empty.state, "ok")
+    var r = toggled(empty, "maison", "fr", new Date(2026, 11, 9).getTime())
+    compare(r.result, "added")
+    var text = Logic.serializeVocabulary(r.doc)
+    var lines = text.split("\n")
+    compare(lines[0], "#separator:tab")
+    compare(lines[1], "#html:false")
+    compare(lines[2], "#columns:Front\tBack\tExample\tLang\tAdded")
+    compare(lines[3], "maison\tnf \u2014 house, home m\tMa maison est grande. \u2014 My house is big.\tfr\t2026-12-09")
+    compare(lines[4], "")
+    var back = Logic.parseVocabulary(text)
+    compare(back.count, 1)
+    verify(Logic.vocabSaved(back)[Logic.vocabKey("maison", "fr")] === true)
+    verify(Logic.vocabSaved(back)[Logic.vocabKey("maison", "en")] !== true)
+    compare(Logic.serializeVocabulary(back), text)
+  }
+
+  function test_vocabToggleAndDedupe() {
+    var doc = Logic.parseVocabulary("")
+    doc = toggled(doc, "maison", "fr", 0).doc
+    doc = toggled(doc, "house", "en", 0).doc
+    compare(doc.count, 2)
+    var again = toggled(doc, "maison", "fr", 0)
+    compare(again.result, "removed")
+    compare(again.doc.count, 1)
+    verify(Logic.vocabSaved(again.doc)[Logic.vocabKey("maison", "fr")] !== true)
+    verify(Logic.vocabSaved(again.doc)[Logic.vocabKey("house", "en")] === true)
+    // Removing needs no entry data.
+    compare(Logic.toggleVocabulary(doc, { word: "house", lang: "en" }).result, "removed")
+    // Adding without data, or with data for another word, is invalid.
+    compare(Logic.toggleVocabulary(Logic.parseVocabulary(""), { word: "x", lang: "en" }).result, "invalid")
+    compare(Logic.toggleVocabulary(doc, { word: "bad word", lang: "EN" }).result, "invalid")
+    // A hand-duplicated entry is dropped completely on removal.
+    var dup = Logic.parseVocabulary("maison\tb\t\tfr\t2026-01-01\nmaison\tb2\t\tfr\t2026-01-02\n")
+    compare(dup.count, 2)
+    compare(Logic.toggleVocabulary(dup, { word: "maison", lang: "fr" }).doc.count, 0)
+  }
+
+  function test_vocabSanitize() {
+    var e = { word: "a\tb\nc\u0001d", lang: "en", back: "x\ty\r\nz\u0007", example: "e\tf" }
+    var line = Logic.vocabLine(e, "2026-01-01")
+    compare(line.split("\t").length, 5)
+    compare(line, "a b c d\tx y z\te f\ten\t2026-01-01")
+    var long = Logic.vocabLine({ word: "w", lang: "en", back: "b".repeat(1000), example: "e".repeat(1000) }, "2026-01-01").split("\t")
+    compare(long[1].length, 300)
+    compare(long[2].length, 400)
+    // A word with a tab is rejected by the entry builder, never stored split.
+    compare(Logic.vocabWord("a\tb"), "a b")
+    compare(Logic.toggleVocabulary(Logic.parseVocabulary(""), { word: "a\tb", lang: "en", entry: { word: "a\tb", lang: "en", back: "", example: "" }, at: 0 }).result, "invalid")
+  }
+
+  function test_vocabKeepsForeignLines() {
+    var text = "#separator:tab\n#html:false\n#columns:Front\tBack\tExample\tLang\tAdded\n# my note\n\ngarbage line\nonly\ttwo\nmaison\tb\tex\tfr\t2026-01-01\textra\tcolumns\n"
+    var doc = Logic.parseVocabulary(text)
+    compare(doc.count, 1)
+    compare(Logic.serializeVocabulary(doc), text)
+    var added = toggled(doc, "house", "en", 0).doc
+    var out = Logic.serializeVocabulary(added)
+    verify(out.indexOf("garbage line\n") > 0)
+    verify(out.indexOf("# my note\n") > 0)
+    verify(out.indexOf("maison\tb\tex\tfr\t2026-01-01\textra\tcolumns\n") > 0)
+    var removed = Logic.serializeVocabulary(Logic.toggleVocabulary(added, { word: "house", lang: "en" }).doc)
+    compare(removed, text)
+    compare(Logic.serializeVocabulary(Logic.toggleVocabulary(doc, { word: "maison", lang: "fr" }).doc).indexOf("maison"), -1)
+    // A header-less file gets the Anki header on first write; CRLF is read.
+    compare(Logic.serializeVocabulary(Logic.parseVocabulary("maison\tb\t\tfr\t2026-01-01\r\n")).indexOf("#separator:tab"), 0)
+  }
+
+  function test_vocabLimits() {
+    var big = Logic.parseVocabulary("x".repeat(1048577))
+    compare(big.state, "toolarge")
+    compare(Logic.toggleVocabulary(big, { word: "a", lang: "en" }).result, "toolarge")
+    var rows = []
+    for (var i = 0; i < 5200; i++) rows.push("w" + i + "\tb\t\ten\t2026-01-01")
+    var doc = Logic.parseVocabulary(rows.join("\n"))
+    compare(doc.count, 5000)
+    compare(doc.lines.length, 5200)
+    compare(toggled(doc, "new", "en", 0).result, "full")
+    compare(Logic.serializeVocabulary(doc).split("\n").length, 5200 + 3 + 1)
+  }
+
+  function test_vocabDate() {
+    compare(Logic.isoDate(new Date(2026, 0, 5).getTime()), "2026-01-05")
+  }
 }
