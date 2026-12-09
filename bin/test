@@ -30,8 +30,8 @@ echo "ok - i18n catalogs"
 
 # Untrusted text must be plain: every Text item sets textFormat.
 for qml in "$root"/src/*.qml; do
-  texts=$(grep -cE '(^|: )[[:space:]]*Text \{' "$qml")
-  plain=$(grep -c 'textFormat: Text.PlainText' "$qml")
+  texts=$(grep -cE '(^|: )[[:space:]]*Text \{' "$qml" || true)
+  plain=$(grep -c 'textFormat: Text.PlainText' "$qml" || true)
   if [[ $texts -ne $plain ]]; then
     echo "$(basename "$qml"): $texts Text items but $plain set Text.PlainText" >&2
     exit 1

@@ -22,5 +22,10 @@
   "history.recent": "Recent",
   "history.cleared": "History cleared",
   "footer.forget": "Ctrl+Del: forget",
-  "footer.clearAll": "Ctrl+Shift+Del: clear all"
+  "footer.clearAll": "Ctrl+Shift+Del: clear all",
+  "bar.tooltip": "qamus dictionary",
+  "bar.tooltipOff": "qamus dictionary (copy lookup off)",
+  "bar.copyLookup": "Copy lookup",
+  "bar.history": "History",
+  "bar.clearHistory": "Clear history"
 }

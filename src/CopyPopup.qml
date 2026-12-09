@@ -25,8 +25,8 @@ Item {
   property bool suspended: false
 
   // The setting (shell.json entry: "copyLookup": false turns it off).
-  property bool lookupEnabled: true
-  property var entry: ({})
+  readonly property bool lookupEnabled: settings.copyLookup
+  readonly property alias entry: settings.entry
 
   // Card state.
   property bool showing: false
@@ -43,8 +43,6 @@ Item {
   property string lastWord: ""
   property real lastAt: 0
   property real watchStartedAt: 0
-
-  readonly property string shellJson: Quickshell.env("HOME") + "/.config/omarchy/shell.json"
 
   // Password-manager hint first (exit 3, nothing read), then the text, cut at
   // 256 bytes. Constant script: clipboard text is never part of a command.
@@ -70,43 +68,14 @@ Item {
   }
 
   function applySetting(on) {
-    root.lookupEnabled = on
     if (!on) root.reset()
-    var saved = Object.assign({}, root.entry)
-    saved.copyLookup = on
-    delete saved.id
-    root.entry = saved
-    if (!(root.shell && typeof root.shell.updateEntryInline === "function"
-          && root.shell.updateEntryInline(root.pluginId, saved)))
-      console.warn("qamus: could not save the copy-lookup setting")
+    settings.set("copyLookup", on)
   }
 
-  function parseEntry() {
-    var raw = ""
-    try { raw = String(settingsFile.text() || "") } catch (e) { raw = "" }
-    if (raw.length === 0 || raw.length > 4194304) return
-    try {
-      var parsed = JSON.parse(raw)
-      var list = parsed && Array.isArray(parsed.plugins) ? parsed.plugins : []
-      for (var i = 0; i < list.length; i++) {
-        if (list[i] && String(list[i].id || "") === root.pluginId) {
-          root.entry = list[i]
-          root.lookupEnabled = Logic.copyLookupEnabled(list[i])
-          return
-        }
-      }
-      root.entry = {}
-      root.lookupEnabled = true
-    } catch (e) {}
-  }
-
-  FileView {
-    id: settingsFile
-    path: root.shellJson
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: root.parseEntry()
+  PluginSettings {
+    id: settings
+    shell: root.shell
+    pluginId: root.pluginId
   }
 
   // ------------------------------------------------------------ watcher

@@ -511,4 +511,51 @@ TestCase {
     var list = Logic.recordHistory([], "maison", "fr", 1)
     compare(Logic.historySuggestions(list), [{ word: "maison", lang: "fr", matched: "history" }])
   }
+
+  function test_pluginEntry() {
+    var id = "io.x.q"
+    compare(JSON.stringify(Logic.pluginEntry("", id)), "{}")
+    compare(JSON.stringify(Logic.pluginEntry("not json", id)), "{}")
+    compare(JSON.stringify(Logic.pluginEntry("[]", id)), "{}")
+    compare(JSON.stringify(Logic.pluginEntry('{"plugins":[{"id":"other","copyLookup":false}]}', id)), "{}")
+    var plugins = Logic.pluginEntry('{"plugins":[{"id":"io.x.q","copyLookup":false,"history":true}]}', id)
+    verify(!Logic.copyLookupEnabled(plugins))
+    verify(Logic.historyEnabled(plugins))
+    // The layout entry (where the shell saves once the widget is on the bar) wins key by key.
+    var both = Logic.pluginEntry(JSON.stringify({
+      plugins: [{ id: id, copyLookup: false, history: false }],
+      bar: { layout: { right: [{ id: "omarchy.clock" }, { id: id, copyLookup: true }] } }
+    }), id)
+    verify(Logic.copyLookupEnabled(both))
+    verify(!Logic.historyEnabled(both))
+    var bare = Logic.pluginEntry('{"bar":{"layout":{"right":[{"id":"io.x.q"}],"left":"x"}}}', id)
+    verify(Logic.copyLookupEnabled(bare))
+    verify(Logic.pluginEntry("x".repeat(5000000), id) !== null)
+  }
+
+  function test_withSetting() {
+    var a = { id: "io.x.q", history: false }
+    var b = Logic.withSetting(a, "copyLookup", false)
+    compare(JSON.stringify(b), '{"history":false,"copyLookup":false}')
+    compare(a.copyLookup, undefined)
+    compare(JSON.stringify(Logic.withSetting(null, "history", true)), '{"history":true}')
+  }
+
+  function test_recentWords() {
+    var list = []
+    for (var i = 0; i < 9; i++) list.push({ word: "w" + i, lang: "en", at: i })
+    var r = Logic.recentWords(list, 5)
+    compare(r.length, 5)
+    compare(r[0].word, "w0")
+    compare(Logic.recentWords(list).length, 5)
+    compare(Logic.recentWords(null).length, 0)
+    compare(Logic.recentWords([{ word: "--x", lang: "en", at: 1 }, { word: "ok", lang: "fr", at: 2 }, null, { word: "bad", lang: "EN" }]).length, 1)
+  }
+
+  function test_openPayload() {
+    compare(Logic.openPayload("maison"), '{"query":"maison"}')
+    compare(Logic.openPayload("--help"), "{}")
+    compare(Logic.openPayload(""), "{}")
+    compare(Logic.parsePayload(Logic.openPayload("it's <b>")).query, "it's <b>")
+  }
 }

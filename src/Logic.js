@@ -363,6 +363,41 @@ function copyLookupEnabled(entry) {
   return !(entry && typeof entry === "object" && entry.copyLookup === false)
 }
 
+// This plugin's settings out of shell.json (text). The shell writes them
+// (updateEntryInline) to the bar layout entry when the widget is on the bar,
+// else to the top-level plugins[] entry, so read both: plugins[] first, the
+// layout entry's keys on top. Returns {} when there is none or the text is bad.
+function pluginEntry(text, id) {
+  var out = {}
+  if (typeof text !== "string" || text.length === 0 || text.length > 4194304) return out
+  var doc = null
+  try { doc = JSON.parse(text) } catch (e) { return out }
+  if (!doc || typeof doc !== "object") return out
+  var i, key
+  var list = Array.isArray(doc.plugins) ? doc.plugins : []
+  for (i = 0; i < list.length; i++) {
+    if (list[i] && typeof list[i] === "object" && String(list[i].id || "") === id)
+      for (key in list[i]) out[key] = list[i][key]
+  }
+  var layout = doc.bar && typeof doc.bar === "object" && doc.bar.layout && typeof doc.bar.layout === "object" ? doc.bar.layout : {}
+  for (var section in layout) {
+    var arr = Array.isArray(layout[section]) ? layout[section] : []
+    for (i = 0; i < arr.length; i++) {
+      if (arr[i] && typeof arr[i] === "object" && String(arr[i].id || "") === id)
+        for (key in arr[i]) out[key] = arr[i][key]
+    }
+  }
+  return out
+}
+
+// The entry to store after changing one setting (never carries the id).
+function withSetting(entry, key, value) {
+  var out = {}
+  if (entry && typeof entry === "object") for (var k in entry) if (k !== "id") out[k] = entry[k]
+  out[key] = value
+  return out
+}
+
 // New state for a {"popup": ...} command.
 function nextCopyLookup(current, command) {
   if (command === "on") return true
@@ -571,4 +606,26 @@ function applyHistoryOp(list, op) {
   if (op.op === "remove") return removeHistory(list, op.word, op.lang)
   if (op.op === "clear") return []
   return list
+}
+
+// ------------------------------------------------------------ bar widget
+
+var RECENT_SHOWN = 5
+
+// The newest words of a parsed history (it is already newest first).
+function recentWords(list, count) {
+  var n = typeof count === "number" && count > 0 ? Math.floor(count) : RECENT_SHOWN
+  var out = []
+  if (!Array.isArray(list)) return out
+  for (var i = 0; i < list.length && out.length < n; i++) {
+    var e = historyEntry(list[i] && list[i].word, list[i] && list[i].lang, list[i] && list[i].at)
+    if (e) out.push(e)
+  }
+  return out
+}
+
+// Payload that opens the overlay on a word, or "{}" for an unusable word.
+function openPayload(word) {
+  var w = clean(word, MAX_QUERY)
+  return canLookup(w) ? JSON.stringify({ query: w }) : "{}"
 }

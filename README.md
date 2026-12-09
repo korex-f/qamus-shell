@@ -11,6 +11,7 @@ A dictionary overlay for the [Omarchy](https://omarchy.org/) shell, built on [qa
 - `Enter` opens the full entry in a floating terminal.
 - Copy a word in any app and a small card appears under the pointer.
 - A "Recent" list of the words you looked up, shown when the query is empty.
+- An optional bar widget: click for the overlay, right click for the switches and recent words.
 - Follows the Omarchy theme and language (English and French).
 
 The plugin has no dictionary logic of its own. It runs `qamus suggest` and `qamus <word> --offline --json` and shows the answer as plain text.
@@ -72,6 +73,23 @@ Inside the overlay:
 | `Esc`, click outside | close |
 
 A query that starts with `-` is not looked up.
+
+## Bar widget
+
+A small dictionary icon for the bar. Put it on the bar with:
+
+```bash
+omarchy bar put io.github.korex-f.qamus --section right
+```
+
+(or add it from the bar settings; `omarchy bar move` places it elsewhere). The shell must be restarted once after updating the plugin, since the widget is a new file (`omarchy restart shell`).
+
+| Click | Action |
+|---|---|
+| left | open or close the overlay, same as the keybinding |
+| right | a card with the **Copy lookup** and **History** switches, **Clear history**, and the last 5 recent words (a click opens the overlay on that word) |
+
+The icon is dimmed while copy lookup is off, and its tooltip says so. The switches change the same `copyLookup` and `history` settings described below, so the keybinding, the shell settings and the widget always agree. When the widget is on the bar, the shell saves these settings in its bar entry in `shell.json` instead of the plugin entry; the plugin reads both. The widget starts no timer and no process of its own, and reads the history file only after you open its card.
 
 ## Copy lookup
 

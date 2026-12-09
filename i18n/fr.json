@@ -22,5 +22,10 @@
   "history.recent": "Récents",
   "history.cleared": "Historique effacé",
   "footer.forget": "Ctrl+Suppr : oublier",
-  "footer.clearAll": "Ctrl+Maj+Suppr : tout effacer"
+  "footer.clearAll": "Ctrl+Maj+Suppr : tout effacer",
+  "bar.tooltip": "Dictionnaire qamus",
+  "bar.tooltipOff": "Dictionnaire qamus (recherche à la copie désactivée)",
+  "bar.copyLookup": "Recherche à la copie",
+  "bar.history": "Historique",
+  "bar.clearHistory": "Effacer l'historique"
 }

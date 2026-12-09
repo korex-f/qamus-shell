@@ -2,15 +2,24 @@
   "schemaVersion": 1,
   "id": "io.github.korex-f.qamus",
   "name": "qamus",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "author": "korex-f",
   "license": "MIT OR Apache-2.0",
   "description": "English and French dictionary overlay: type, preview, open the full entry or copy a translation; copy a word anywhere for a card under the pointer",
   "keepLoaded": true,
   "kinds": [
-    "overlay"
+    "overlay",
+    "bar-widget"
   ],
   "entryPoints": {
-    "overlay": "src/Qamus.qml"
+    "overlay": "src/Qamus.qml",
+    "barWidget": "src/BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "qamus",
+    "description": "Dictionary button: click to open the overlay, right click for the copy lookup and history switches and recent words",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
   }
 }
