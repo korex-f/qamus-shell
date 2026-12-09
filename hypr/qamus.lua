@@ -9,6 +9,7 @@
 --                             (the primary selection, no copy needed)
 --   SUPER + ALT + Q           drag a box around a word anywhere on screen (OCR)
 --                             and get the card under it
+--   SUPER + CTRL + ALT + Q    copy lookup on/off
 
 local id = "io.github.korex-f.qamus"
 
@@ -20,5 +21,6 @@ local here = debug.getinfo(1, "S").source:match("^@(.*)/hypr/[^/]+$")
 o.bind("SUPER + CTRL + Q", "Dictionary (qamus)", "omarchy-shell shell toggle " .. id)
 o.bind("SUPER + SHIFT + CTRL + Q", "Dictionary: look up selection", here .. "/bin/qamus-lookup-selection")
 o.bind("SUPER + ALT + Q", "Dictionary: look up text on screen (OCR)", here .. "/bin/qamus-ocr-lookup")
+o.bind("SUPER + CTRL + ALT + Q", "Dictionary: copy lookup on/off", "omarchy-shell shell summon " .. id .. " '{\"popup\":\"toggle\"}'")
 
 return true
