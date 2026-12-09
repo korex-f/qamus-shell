@@ -1,72 +1,37 @@
-# qamus for Omarchy
+# qamus for the Omarchy shell
 
-A dictionary overlay for the [Omarchy](https://omarchy.org/) shell (4.6), built on [qamus](https://github.com/korex-f/qamus), the English/French dictionary CLI.
+A dictionary overlay for the [Omarchy](https://omarchy.org/) shell, built on [qamus](https://github.com/korex-f/qamus), an offline English and French dictionary for the command line.
 
-Press a key, type a word, and see:
+![The overlay looking up "maison"](preview.png)
 
-- suggestions as you type (English and French, tagged `EN`/`FR`),
-- a compact preview of the selected word: IPA, translations with gender, the first definitions and synonyms.
+## Features
 
-The overlay has no dictionary logic of its own. It runs `qamus suggest` and `qamus <word> --offline --json`, and shows the answer as plain text.
+- Type a word and see suggestions as you type (English and French, tagged `EN` and `FR`).
+- A compact preview of the selected word: IPA, translations with gender, the first definitions and synonyms.
+- `Enter` opens the full entry in a floating terminal.
+- Copy a word in any app and a small card appears under the pointer.
+- A "Recent" list of the words you looked up, shown when the query is empty.
+- Follows the Omarchy theme and language (English and French).
 
-## Keys
-
-| Key | Action |
-|---|---|
-| typing | search (debounced, stale answers are dropped) |
-| `Down` / `Tab`, `Up` / `Shift+Tab` (also `Ctrl+N` / `Ctrl+P`) | move the selection |
-| `Enter` | open the full entry in a floating terminal (`qamus <word> -l <lang> --to <other>`) and close |
-| `Ctrl+C` or `Ctrl+Y` | copy the first translation with `wl-copy`, then close |
-| `Esc`, click outside | close |
-
-A query that starts with `-` is not looked up (qamus would read it as an option).
-
-## Copy lookup (a card under the pointer)
-
-Copy a word with `Ctrl+C` in any app (double-click it first) and a small card appears just below the mouse pointer, with the headword, IPA, the first group of translations (gender in italics) and, when it adds something, one short definition. It is looked up offline and never touches the network.
-
-- The card does not take keyboard focus, so your app keeps it. It disappears after about 6 seconds, when the pointer moves more than about 150 px away, on the next copy, or on click. Clicking it opens the full overlay with the word filled in.
-- Wayland apps do not tell the shell where a word is, so the card goes at the pointer (`hyprctl cursorpos`), centred under it, kept on the monitor it is on and flipped above the pointer near the bottom edge.
-- On by default. To turn it off, set `"copyLookup": false` in this plugin's entry of `~/.config/omarchy/shell.json` (the `plugins` array), or toggle it from a keybind, which also shows a short "Copy lookup on/off" notification:
-
-  ```lua
-  o.bind("SUPER + CTRL + SHIFT + C", "Copy lookup on/off (qamus)", [[omarchy-shell shell summon io.github.korex-f.qamus '{"popup":"toggle"}']])
-  ```
-
-  `"on"` and `"off"` work in place of `"toggle"`. Use `summon`, not `toggle`: `toggle` would close the overlay when it is open. While the setting is off, no clipboard watcher runs at all.
-
-Privacy: the clipboard can hold passwords, so the plugin is strict.
-
-- One `wl-paste --type text --watch` process (the way the built-in clipboard history watches) prints a marker per change. Nothing is read until the debounce (250 ms) passes, and then only if the offered types do not include `x-kde-passwordManagerHint` (password managers set it).
-- The text is read once, cut at 256 bytes, and ignored unless, after trimming whitespace and surrounding punctuation, it is at most 48 characters and 3 words, made of letters of any script, spaces, apostrophes (`'` or `’`) and hyphens only, does not start with `-`, and is not camelCase. Digits, newlines, URLs, paths, identifiers such as `foo_bar` and `fooBar()`, and anything with symbols are skipped, silently.
-- A copy identical to the previous one within 2 seconds is ignored.
-- Only then `qamus suggest <text> --limit 1 --json` runs, and the card shows only when the top suggestion is `exact` or an `inflection` (a real word, not a prefix), followed by `qamus <word> -l <lang> --offline --json`.
-- All commands are argument vectors; the clipboard text is never part of a shell string. Clipboard text is never logged or written to disk.
-- It costs one idle `wl-paste` process, no timers while idle, and a 250 ms pointer poll only while a card is visible.
-
-The plugin is `keepLoaded` so the watcher runs for the whole session. After updating the plugin to a version that adds files, restart the shell (log out and in) once: the running shell can keep using the old files until then.
+The plugin has no dictionary logic of its own. It runs `qamus suggest` and `qamus <word> --offline --json` and shows the answer as plain text.
 
 ## Requirements
 
-- qamus 0.1.4 or newer (it has `qamus suggest` and `--offline`), on the shell's `PATH`.
-- The offline pack: `qamus data install en-fr`.
-- `wl-clipboard` (`wl-copy`, and `wl-paste` for the selection key).
-- `jq` for the selection key.
+| What | Why |
+|---|---|
+| `qamus` 0.1.4 or newer, on the shell's `PATH` | the dictionary. Install options: [github.com/korex-f/qamus#install](https://github.com/korex-f/qamus#install) (AUR, Homebrew, Nix, release packages, cargo) |
+| the en-fr data pack: `qamus data install en-fr` | offline entries |
+| `wl-clipboard` (`wl-copy`, `wl-paste`) | copy a translation, copy lookup, selection key |
+| `jq` | the selection key |
+| Omarchy 4.6 or newer | the shell |
 
 ## Install
 
 ```bash
-omarchy plugin add https://github.com/korex-f/qamus --enable
+omarchy plugin add https://github.com/korex-f/qamus-shell --enable
 ```
 
-The plugin lives in the qamus repository itself: `omarchy plugin add` clones the whole repo (about 1 MB of source the shell ignores) into `~/.config/omarchy/plugins/io.github.korex-f.qamus/`, with the plugin manifest at the repo root and the plugin under `integrations/omarchy/`. `omarchy plugin update io.github.korex-f.qamus` pulls the latest version.
-
-Or by hand:
-
-```bash
-git clone https://github.com/korex-f/qamus ~/.config/omarchy/plugins/io.github.korex-f.qamus
-omarchy plugin enable io.github.korex-f.qamus
-```
+Restart the shell once after installing or updating (`omarchy restart shell`), because a running shell can keep using the old files. Update later with `omarchy plugin update io.github.korex-f.qamus`.
 
 Open it once to try: `omarchy-shell shell toggle io.github.korex-f.qamus`.
 
@@ -77,7 +42,7 @@ Add this block at the end of `~/.config/hypr/bindings.lua`:
 ```lua
 -- qamus: begin
 do
-  local qamus = os.getenv("HOME") .. "/.config/omarchy/plugins/io.github.korex-f.qamus/integrations/omarchy/hypr/qamus.lua"
+  local qamus = os.getenv("HOME") .. "/.config/omarchy/plugins/io.github.korex-f.qamus/hypr/qamus.lua"
   local file = io.open(qamus, "r")
   if file then
     file:close()
@@ -92,21 +57,86 @@ end
 | `SUPER` + `CTRL` + `Q` | toggle the dictionary |
 | `SUPER` + `SHIFT` + `CTRL` + `Q` | open it with the highlighted text (primary selection) as the query |
 
-Both were free on a default Omarchy 4.6 install; check yours with `omarchy menu keybindings --print`. To use other keys, copy the two `o.bind` lines from `hypr/qamus.lua` into `bindings.lua` and change them. The selection key runs `bin/qamus-lookup-selection`, which reads the selection, cuts it to 200 bytes and passes it to the shell as JSON (`{"query": "..."}`).
+Check that they are free on your setup with `omarchy menu keybindings --print`. To use other keys, copy the `o.bind` lines from `hypr/qamus.lua` into `bindings.lua`.
 
-## Menu entry
+Inside the overlay:
 
-To list it in the Omarchy menu (under Trigger, next to Emoji), add this to `~/.config/omarchy/extensions/omarchy-menu.jsonc`:
+| Key | Action |
+|---|---|
+| typing | search (debounced, stale answers are dropped) |
+| `Down` / `Tab`, `Up` / `Shift+Tab` (also `Ctrl+N` / `Ctrl+P`) | move the selection |
+| `Enter` | open the full entry in a floating terminal and close |
+| `Ctrl+C` or `Ctrl+Y` | copy the first translation with `wl-copy`, then close |
+| `Ctrl+Delete` | forget the selected recent word (empty query only) |
+| `Ctrl+Shift+Delete` | clear the whole history (empty query only) |
+| `Esc`, click outside | close |
 
-```jsonc
-{
-  "trigger.dictionary": {"icon":"","label":"Dictionary","aliases":["dictionary","qamus","translate"],"action":"omarchy-shell shell toggle io.github.korex-f.qamus"}
-}
+A query that starts with `-` is not looked up.
+
+## Copy lookup
+
+Copy a word with `Ctrl+C` in any app (double-click it first) and a small card appears just below the mouse pointer: headword, IPA, the first translations and, when it adds something, one short definition. It is looked up offline.
+
+- The card does not take keyboard focus, so your app keeps it. It goes away after about 6 seconds, when the pointer moves away, on the next copy, or on click. Clicking it opens the overlay with the word filled in.
+- Wayland does not tell the shell where a word is, so the card goes at the pointer.
+- It is on by default. Turn it off with `"copyLookup": false` in this plugin's entry of `~/.config/omarchy/shell.json`, or toggle it from a keybinding (this also shows a short notification):
+
+  ```lua
+  o.bind("SUPER + CTRL + ALT + Q", "Copy lookup on/off (qamus)", [[omarchy-shell shell summon io.github.korex-f.qamus '{"popup":"toggle"}']])
+  ```
+
+  `"on"` and `"off"` work in place of `"toggle"`. Use `summon`, not `toggle`, which would close the overlay when it is open. While the setting is off, no clipboard watcher runs.
+
+Privacy rules, because the clipboard can hold passwords:
+
+- One `wl-paste --type text --watch` process prints a marker per change. Nothing is read until a 250 ms debounce passes, and nothing is read when the offered types include `x-kde-passwordManagerHint` (password managers set it).
+- The text is read once and cut at 256 bytes. It is ignored unless, after trimming whitespace and punctuation, it is at most 48 characters and 3 words, made of letters of any script, spaces, apostrophes and hyphens. Digits, newlines, URLs, paths, identifiers such as `foo_bar` or `fooBar()`, and anything with symbols are skipped silently.
+- Only then does `qamus suggest` run, and the card shows only for a real word (an exact match or an inflection), not for a prefix.
+- Commands are argument vectors; the clipboard text is never part of a shell string, never logged and never written to disk.
+
+## History
+
+With an empty query the overlay shows a "Recent" list. Arrow keys and `Enter` work as on suggestions: selecting a word previews it, `Enter` opens the full entry.
+
+A word is recorded when:
+
+- you press `Enter` to open its full entry,
+- you leave it selected for about a second (the preview stays up), or copy its translation,
+- the copy-lookup card shows it.
+
+Each entry is `{word, lang, at}`, newest first, one per (word, language), at most 100. A repeat moves to the top.
+
+- Stored in `$XDG_STATE_HOME/qamus/shell-history.json` (default `~/.local/state/qamus/shell-history.json`), written atomically, read when the overlay opens. The file is checked on read: at most 64 KB, 100 entries, words up to 64 characters, language codes of 2 or 3 lowercase letters; anything else is dropped.
+- It stays on your machine. Nothing is sent anywhere, and the clipboard text itself is never stored, only a word that qamus found in its dictionary.
+- Forget one word with `Ctrl+Delete`, everything with `Ctrl+Shift+Delete`, or from a keybinding or the shell:
+
+  ```bash
+  omarchy-shell shell summon io.github.korex-f.qamus '{"history":"clear"}'
+  ```
+
+  Deleting the file works too.
+- Turn it off with `"history": false` in this plugin's entry of `~/.config/omarchy/shell.json`. Nothing is read or recorded then (an existing file is left alone until you clear it).
+
+## Network and privacy
+
+- The plugin always calls qamus with `suggest` or `--offline`, so it never reaches the network. qamus's online fallback (`qamus <word>` without `--offline`) is never used here.
+- The clipboard is only read for copy lookup, under the rules above, and is never logged or saved.
+- History is local only (see above) and can be switched off.
+- All text from qamus is treated as untrusted: output over 256 KB is ignored, lists and strings are capped, control characters are removed, and everything is shown as plain text.
+
+## Remove
+
+```bash
+omarchy plugin remove io.github.korex-f.qamus
 ```
 
-## Languages
+Then delete the block between `-- qamus: begin` and `-- qamus: end` from `~/.config/hypr/bindings.lua`, and the copy-lookup toggle keybinding if you added it. Run `hyprctl reload`.
 
-Strings are in `i18n/` (`en.json`, `fr.json`) and follow the Omarchy language setting. Add a file per language code to translate it.
+Optional cleanup:
+
+- the history: `rm ~/.local/state/qamus/shell-history.json`
+- the dictionary data: `qamus data remove en-fr`
+- qamus itself: uninstall it with the package manager you installed it with.
 
 ## Development
 
@@ -114,12 +144,14 @@ Strings are in `i18n/` (`en.json`, `fr.json`) and follow the Omarchy language se
 bin/test
 ```
 
-runs the logic tests (`tests/tst_logic.qml`, with `qmltestrunner`, offscreen), checks that every UI string exists in both catalogs and that every `Text` is `Text.PlainText`, and runs `omarchy plugin validate`. The parsing, bounding and request-guard logic lives in `src/Logic.js`.
+runs the logic tests (`tests/tst_logic.qml`, with `qmltestrunner`, offscreen), checks that every UI string exists in both catalogs and that every `Text` is `Text.PlainText`, and runs `omarchy plugin validate`. The parsing, bounding, history and request-guard logic lives in `src/Logic.js`.
 
-For development, test a local build by linking it as `~/.local/bin/qamus` (the shell's `PATH` has `~/.local/bin` before `/usr/bin`): `ln -s "$PWD/target/release/qamus" ~/.local/bin/qamus`, and remove the link afterwards. The `QAMUS_BIN` environment variable of the shell process also overrides the binary. The published plugin uses `qamus` from `PATH`.
+To try a local qamus build, link it as `~/.local/bin/qamus` (the shell's `PATH` has `~/.local/bin` before `/usr/bin`) and remove the link afterwards. The `QAMUS_BIN` environment variable of the shell process also overrides the binary.
 
-All text from qamus is treated as untrusted: outputs over 256 KB are ignored, lists and strings are capped, control characters are removed, and everything is shown as plain text. Commands are argument vectors; the one command that goes through a shell (the terminal launcher) has each part quoted.
+Strings are in `i18n/` (`en.json`, `fr.json`). Add a file per language code to translate.
 
 ## Licence
 
-MIT OR Apache-2.0.
+Dual-licensed: you may use this plugin under either the MIT licence ([LICENSE](LICENSE)) or the Apache licence 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), at your option.
+
+The qamus data pack has its own licences (CC BY-SA 4.0 and CC BY 2.0 FR); see `qamus --about`.
