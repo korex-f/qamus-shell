@@ -18,5 +18,9 @@
   "lang.en": "EN",
   "lang.fr": "FR",
   "copyLookup.on": "Recherche à la copie activée",
-  "copyLookup.off": "Recherche à la copie désactivée"
+  "copyLookup.off": "Recherche à la copie désactivée",
+  "history.recent": "Récents",
+  "history.cleared": "Historique effacé",
+  "footer.forget": "Ctrl+Suppr : oublier",
+  "footer.clearAll": "Ctrl+Maj+Suppr : tout effacer"
 }

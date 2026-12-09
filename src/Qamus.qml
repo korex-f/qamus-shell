@@ -42,6 +42,15 @@ Item {
 
   property string toast: ""
 
+  // History: the "Recent" list shown while the query is empty (see Logic.js).
+  // Stored locally only; read when the overlay opens, written atomically.
+  readonly property bool historyEnabled: Logic.historyEnabled(copyPopup.entry)
+  property bool historyMode: false
+  property var history: []
+  property bool historyReady: false
+  property var historyPending: []
+  readonly property string historyDir: Logic.historyDir(Quickshell.env("XDG_STATE_HOME"), Quickshell.env("HOME"))
+
   readonly property var selected: selectedIndex >= 0 && selectedIndex < suggestions.length ? suggestions[selectedIndex] : null
 
   // Shares the [menu] surface tokens, as Emojis does.
@@ -64,7 +73,7 @@ Item {
   readonly property int rowHeight: Math.max(Style.space(30), Style.font.title + Style.spacing.controlPaddingY * 2)
   readonly property int listRows: 8
   readonly property int messageRows: 3
-  readonly property bool showResults: root.query !== "" && root.binState !== "missing" && root.suggestState !== "error" && root.suggestState !== "empty"
+  readonly property bool showResults: (root.query !== "" || root.historyMode) && root.binState !== "missing" && root.suggestState !== "error" && root.suggestState !== "empty"
   readonly property int bodyHeight: rowHeight * (showResults ? listRows : messageRows)
   property int cardHeight: Math.min(
     bodyHeight + headerHeight + footer.height + contentSpacing * 3 + 1 + card.contentTopInset + card.contentBottomInset,
@@ -80,6 +89,7 @@ Item {
     bin: root.bin
     pluginId: root.pluginId
     suspended: root.opened
+    onLooked: function(word, lang) { root.record(word, lang) }
   }
 
   property var suggestTracker: Logic.createTracker()
@@ -94,6 +104,12 @@ Item {
       copyPopup.command(payload.popup)
       return
     }
+    // {"history": "clear"} forgets the recent words; the overlay stays closed.
+    if (payload.history) {
+      root.clearHistory()
+      Quickshell.execDetached(["omarchy-notification-send", "--transient", "-t", "1500", "qamus", strings.t("history.cleared")])
+      return
+    }
     root.opened = true
     root.toast = ""
     root.checkBinary()
@@ -101,6 +117,7 @@ Item {
     root.query = payload.query
     root.resetResults()
     if (root.query) root.runSuggest()
+    else root.openHistory()
     Qt.callLater(function() {
       input.forceActiveFocus()
       input.selectAll()
@@ -139,6 +156,7 @@ Item {
   }
 
   function resetResults() {
+    root.historyMode = false
     root.suggestions = []
     root.selectedIndex = 0
     root.suggestState = "idle"
@@ -147,6 +165,7 @@ Item {
   }
 
   function clearPreview() {
+    dwellTimer.stop()
     previewDebounce.stop()
     previewTracker.cancel()
     root.killProc(root.previewProc)
@@ -167,6 +186,7 @@ Item {
       root.suggestProc = null
       root.resetResults()
       if (root.query) root.suggestState = "empty"
+      else root.showHistory()
       return
     }
     root.suggestState = "loading"
@@ -225,6 +245,129 @@ Item {
       root.previewError = p.error
       root.preview = p.view
       root.previewState = p.state
+      if (p.state === "ok" && root.historyEnabled) dwellTimer.restart()
+    }
+  }
+
+  // ------------------------------------------------------------ history
+
+  // Overlay opened with an empty query: read the file, then show the list.
+  function openHistory() {
+    if (!root.historyEnabled || !root.historyDir) return
+    if (root.historyReady) historyFile.reload()
+    else root.loadHistory()
+  }
+
+  function showHistory() {
+    if (!root.historyEnabled || !root.opened || root.binState === "missing") return
+    if (root.history.length === 0) return
+    root.suggestions = Logic.historySuggestions(root.history)
+    root.suggestState = "ok"
+    root.historyMode = true
+    root.selectedIndex = 0
+    previewDebounce.restart()
+  }
+
+  // First use: create the directory (fixed argv), then point the FileView at it.
+  function loadHistory() {
+    if (mkdirProc.running || !root.historyDir) return
+    mkdirProc.running = true
+  }
+
+  function record(word, lang) {
+    if (!root.historyEnabled) return
+    root.applyHistory({ op: "record", word: word, lang: lang, at: Date.now() })
+  }
+
+  function forget(word, lang) {
+    root.applyHistory({ op: "remove", word: word, lang: lang })
+  }
+
+  function clearHistory() {
+    root.applyHistory({ op: "clear" })
+    root.history = []
+    if (root.historyMode) {
+      root.historyMode = false
+      root.resetResults()
+    }
+  }
+
+  // Not read yet: queue the change, read the file, apply the queue on load.
+  function applyHistory(op) {
+    if (!root.historyReady) {
+      var queue = root.historyPending.slice()
+      queue.push(op)
+      root.historyPending = queue.slice(-200)
+      root.loadHistory()
+      return
+    }
+    root.history = Logic.applyHistoryOp(root.history, op)
+    root.saveHistory()
+  }
+
+  function saveHistory() {
+    if (!root.historyDir) return
+    historyFile.setText(Logic.serializeHistory(root.history))
+  }
+
+  // The file was read (or does not exist yet).
+  function historyLoaded(text) {
+    var list = Logic.parseHistory(text)
+    var pending = root.historyPending
+    root.historyPending = []
+    for (var i = 0; i < pending.length; i++) list = Logic.applyHistoryOp(list, pending[i])
+    root.history = list
+    root.historyReady = true
+    if (pending.length > 0) root.saveHistory()
+    if (root.opened && root.query === "" && !root.historyMode) root.showHistory()
+    else if (root.historyMode) {
+      root.suggestions = Logic.historySuggestions(root.history)
+      root.selectedIndex = Math.min(root.selectedIndex, Math.max(0, root.suggestions.length - 1))
+    }
+  }
+
+  // Ctrl+Delete: forget the selected recent word.
+  function forgetSelected() {
+    var item = root.selected
+    if (!root.historyMode || !item) return
+    root.forget(item.word, item.lang)
+    var keep = root.selectedIndex
+    root.suggestions = Logic.historySuggestions(root.history)
+    if (root.suggestions.length === 0) {
+      root.historyMode = false
+      root.resetResults()
+      return
+    }
+    root.selectedIndex = Math.min(keep, root.suggestions.length - 1)
+    root.clearPreview()
+    root.previewState = "loading"
+    previewDebounce.restart()
+  }
+
+  Process {
+    id: mkdirProc
+    command: ["mkdir", "-p", "--", root.historyDir]
+    onExited: {
+      historyFile.path = root.historyDir + "/shell-history.json"
+      historyFile.reload()
+    }
+  }
+
+  FileView {
+    id: historyFile
+    atomicWrites: true
+    printErrors: false
+    onLoaded: root.historyLoaded(String(text() || ""))
+    onLoadFailed: root.historyLoaded("")
+  }
+
+  // The previewed word stayed up for a moment: count it as looked up.
+  Timer {
+    id: dwellTimer
+    interval: Logic.HISTORY_DWELL_MS
+    onTriggered: {
+      var item = root.selected
+      if (item && root.opened && root.previewState === "ok") root.record(item.word, item.lang)
     }
   }
 
@@ -232,6 +375,7 @@ Item {
     var count = root.suggestions.length
     if (count === 0) return
     root.selectedIndex = Logic.moveIndex(root.selectedIndex, delta, count)
+    dwellTimer.stop()
     root.preview = null
     root.previewState = "loading"
     previewDebounce.restart()
@@ -243,6 +387,7 @@ Item {
     if (!item) return
     var command = Logic.terminalCommand(root.bin, item.word, item.lang)
     if (!command) return
+    root.record(item.word, item.lang)
     root.dismiss()
     Util.execArgv(["omarchy-launch-floating-terminal-with-presentation", command])
   }
@@ -254,6 +399,7 @@ Item {
       return
     }
     Quickshell.execDetached(["wl-copy", "--", word])
+    if (root.selected) root.record(root.selected.word, root.selected.lang)
     root.toast = strings.t("copied").arg(word)
     toastTimer.restart()
   }
@@ -268,7 +414,7 @@ Item {
 
   readonly property string statusText: {
     if (root.binState === "missing") return strings.t("missing")
-    if (!root.query) return strings.t("hint")
+    if (!root.query && !root.historyMode) return strings.t("hint")
     if (root.suggestState === "error") return root.errorText(root.suggestError)
     if (root.suggestState === "empty") return strings.t("noMatch")
     if (root.suggestState === "loading" && root.suggestions.length === 0) return strings.t("loading")
@@ -364,10 +510,24 @@ Item {
           width: parent.width
           height: root.headerHeight
 
+          Text {
+            id: recentLabel
+            textFormat: Text.PlainText
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            visible: root.historyMode && input.text.length === 0
+            text: strings.t("history.recent")
+            color: root.foreground
+            opacity: 0.55
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
           TextInput {
             id: input
             anchors.left: parent.left
-            anchors.right: parent.right
+            anchors.right: recentLabel.visible ? recentLabel.left : parent.right
+            anchors.rightMargin: recentLabel.visible ? Style.space(8) : 0
             anchors.verticalCenter: parent.verticalCenter
             color: root.foreground
             selectionColor: root.selectedBackground
@@ -391,6 +551,9 @@ Item {
                 root.select(-1)
               } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                 root.openFull()
+              } else if (ctrl && event.key === Qt.Key_Delete && root.historyMode) {
+                if (event.modifiers & Qt.ShiftModifier) root.clearHistory()
+                else root.forgetSelected()
               } else if (ctrl && (event.key === Qt.Key_C || event.key === Qt.Key_Y)) {
                 root.copyTranslation()
               } else {
@@ -654,6 +817,7 @@ Item {
           textFormat: Text.PlainText
           width: parent.width
           text: root.toast !== "" ? root.toast
+            : root.historyMode ? strings.t("footer.open") + "   " + strings.t("footer.forget") + "   " + strings.t("footer.clearAll") + "   " + strings.t("footer.close")
             : strings.t("footer.open") + "   " + strings.t("footer.copy") + "   " + strings.t("footer.close")
           color: root.foreground
           opacity: root.toast !== "" ? 0.9 : 0.5

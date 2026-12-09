@@ -20,6 +20,7 @@ var MAX_MESSAGE = 240
 var LANG_RE = /^[a-z]{2,3}(-[A-Za-z0-9]{1,8})?$/
 var MATCHES = { exact: true, inflection: true, prefix: true }
 var POPUP_COMMANDS = { toggle: true, on: true, off: true }
+var HISTORY_COMMANDS = { clear: true }
 var GENDERS = { "m": true, "f": true, "pl": true, "m/f": true, "n": true, "m pl": true, "f pl": true, "m/f pl": true, "n pl": true }
 
 // Single-line, printable, bounded text.
@@ -32,7 +33,7 @@ function clean(value, max) {
 }
 
 function parsePayload(raw) {
-  var out = { query: "", popup: "" }
+  var out = { query: "", popup: "", history: "" }
   if (typeof raw !== "string" || raw.length === 0 || raw.length > 4096) return out
   try {
     var data = JSON.parse(raw)
@@ -40,6 +41,8 @@ function parsePayload(raw) {
       if (typeof data.query === "string") out.query = clean(data.query, MAX_QUERY)
       // {"popup": "toggle"|"on"|"off"} switches the copy lookup; it never opens the overlay.
       if (typeof data.popup === "string" && POPUP_COMMANDS.hasOwnProperty(data.popup)) out.popup = data.popup
+      // {"history": "clear"} forgets every recent word; it never opens the overlay.
+      if (typeof data.history === "string" && HISTORY_COMMANDS.hasOwnProperty(data.history)) out.history = data.history
     }
   } catch (e) {}
   return out
@@ -457,4 +460,115 @@ function pointerFar(origin, now, maxDistance) {
   var dx = now.x - origin.x
   var dy = now.y - origin.y
   return Math.sqrt(dx * dx + dy * dy) > (maxDistance === undefined ? POPUP_FAR_PX : maxDistance)
+}
+
+// ---------------------------------------------------------------------------
+// History: the words looked up before, most recent first, shown when the
+// query is empty. Stored locally only ($XDG_STATE_HOME/qamus/shell-history.json),
+// never sent anywhere. The file is untrusted on read: size, entry count, word
+// length and language code are all checked, and bad entries are dropped.
+
+var HISTORY_MAX = 100
+var HISTORY_MAX_BYTES = 65536
+var HISTORY_MAX_WORD = 64
+var HISTORY_LANG_RE = /^[a-z]{2,3}$/
+var HISTORY_DWELL_MS = 1000
+
+// The switch lives in this plugin's shell.json entry; absent means on.
+function historyEnabled(entry) {
+  return !(entry && typeof entry === "object" && entry.history === false)
+}
+
+// $XDG_STATE_HOME must be absolute (XDG spec); otherwise ~/.local/state.
+function historyDir(stateHome, home) {
+  var base = ""
+  if (typeof stateHome === "string" && stateHome.charAt(0) === "/") base = stateHome.replace(/\/+$/, "")
+  else if (typeof home === "string" && home.charAt(0) === "/") base = home.replace(/\/+$/, "") + "/.local/state"
+  return base ? base + "/qamus" : ""
+}
+
+function historyEntry(word, lang, at) {
+  if (typeof word !== "string" || typeof lang !== "string") return null
+  var w = clean(word, HISTORY_MAX_WORD + 1)
+  if (!canLookup(w) || w.length > HISTORY_MAX_WORD || w !== word.trim()) return null
+  if (!HISTORY_LANG_RE.test(lang)) return null
+  var t = typeof at === "number" && isFinite(at) && at >= 0 ? Math.floor(at) : 0
+  return { word: w, lang: lang, at: t }
+}
+
+function historyKey(entry) {
+  return entry.lang + "\u0000" + entry.word
+}
+
+// File text -> list (valid, deduplicated by (word, lang), at most 100).
+function parseHistory(text) {
+  if (typeof text !== "string" || text.length === 0 || text.length > HISTORY_MAX_BYTES) return []
+  var doc
+  try { doc = JSON.parse(text) } catch (e) { return [] }
+  var list = doc && typeof doc === "object" && !Array.isArray(doc) ? doc.entries : null
+  if (!Array.isArray(list)) return []
+  var out = []
+  var seen = {}
+  for (var i = 0; i < list.length && out.length < HISTORY_MAX; i++) {
+    var item = list[i]
+    if (!item || typeof item !== "object") continue
+    var entry = historyEntry(item.word, item.lang, item.at)
+    if (!entry) continue
+    var key = historyKey(entry)
+    if (seen[key]) continue
+    seen[key] = true
+    out.push(entry)
+  }
+  return out
+}
+
+// A new list with (word, lang) at the top (a repeat moves up), capped at 100.
+// An invalid word or language returns the list unchanged.
+function recordHistory(list, word, lang, now) {
+  var entry = historyEntry(word, lang, now)
+  if (!entry) return list
+  var out = [entry]
+  var key = historyKey(entry)
+  for (var i = 0; i < list.length && out.length < HISTORY_MAX; i++)
+    if (historyKey(list[i]) !== key) out.push(list[i])
+  return out
+}
+
+function removeHistory(list, word, lang) {
+  var out = []
+  for (var i = 0; i < list.length; i++)
+    if (!(list[i].word === word && list[i].lang === lang)) out.push(list[i])
+  return out
+}
+
+// List -> file text (always under the read limit, oldest entries go first).
+function serializeHistory(list) {
+  var entries = []
+  for (var i = 0; i < list.length && entries.length < HISTORY_MAX; i++) {
+    var e = historyEntry(list[i].word, list[i].lang, list[i].at)
+    if (e) entries.push(e)
+  }
+  var text = JSON.stringify({ version: 1, entries: entries })
+  while (text.length > HISTORY_MAX_BYTES && entries.length > 0) {
+    entries.pop()
+    text = JSON.stringify({ version: 1, entries: entries })
+  }
+  return text
+}
+
+// History as the list the overlay shows for an empty query.
+function historySuggestions(list) {
+  var out = []
+  for (var i = 0; i < list.length; i++)
+    out.push({ word: list[i].word, lang: list[i].lang, matched: "history" })
+  return out
+}
+
+// One queued history change: {op: "record"|"remove"|"clear", word, lang, at}.
+function applyHistoryOp(list, op) {
+  if (!op || typeof op !== "object") return list
+  if (op.op === "record") return recordHistory(list, op.word, op.lang, op.at)
+  if (op.op === "remove") return removeHistory(list, op.word, op.lang)
+  if (op.op === "clear") return []
+  return list
 }

@@ -35,6 +35,10 @@ Item {
   property var origin: ({ x: 0, y: 0 })
   property var monitor: null
   property var pendingPointer: null
+  property var lookTarget: null
+
+  // A card was shown for this word (the overlay records it in its history).
+  signal looked(string word, string lang)
 
   property string lastWord: ""
   property real lastAt: 0
@@ -189,6 +193,7 @@ Item {
     if (kind === "suggest") {
       var target = Logic.copyTarget(Logic.parseSuggestions(output, code))
       if (!target) return
+      root.lookTarget = target
       root.lookupProc = root.spawn("preview", id, [root.bin, target.word, "-l", target.lang, "--offline", "--json"])
     } else if (kind === "preview") {
       var parsed = Logic.parsePreview(output, code)
@@ -211,6 +216,7 @@ Item {
     root.monitor = mon
     root.revealed = false
     root.showing = true
+    if (root.lookTarget) root.looked(root.lookTarget.word, root.lookTarget.lang)
     hideTimer.restart()
     Qt.callLater(function() { root.revealed = root.showing })
   }

@@ -391,4 +391,124 @@ TestCase {
     verify(Logic.pointerFar({ x: 100, y: 100 }, { x: -100, y: -100 }))
     verify(Logic.pointerFar({ x: 0, y: 0 }, { x: 10, y: 0 }, 5))
   }
+
+  function test_historyPayloadAndSetting() {
+    compare(Logic.parsePayload('{"history":"clear"}').history, "clear")
+    compare(Logic.parsePayload('{"history":"drop"}').history, "")
+    compare(Logic.parsePayload('{"history":5}').history, "")
+    compare(Logic.parsePayload('{"query":"a"}').history, "")
+    verify(Logic.historyEnabled({}))
+    verify(Logic.historyEnabled(null))
+    verify(Logic.historyEnabled({ history: true }))
+    verify(!Logic.historyEnabled({ history: false }))
+    verify(!Logic.historyEnabled({ copyLookup: true, history: false }))
+  }
+
+  function test_historyDir() {
+    compare(Logic.historyDir("/state", "/home/a"), "/state/qamus")
+    compare(Logic.historyDir("/state/", "/home/a"), "/state/qamus")
+    compare(Logic.historyDir("", "/home/a"), "/home/a/.local/state/qamus")
+    compare(Logic.historyDir("relative/dir", "/home/a"), "/home/a/.local/state/qamus")
+    compare(Logic.historyDir(undefined, undefined), "")
+    compare(Logic.historyDir("", "home"), "")
+  }
+
+  function test_historyRecord() {
+    var list = []
+    list = Logic.recordHistory(list, "maison", "fr", 1)
+    list = Logic.recordHistory(list, "house", "en", 2)
+    list = Logic.recordHistory(list, "course", "fr", 3)
+    compare(list.map(function(e) { return e.word }), ["course", "house", "maison"])
+    // A repeat moves to the top and updates the time, no duplicate.
+    list = Logic.recordHistory(list, "maison", "fr", 4)
+    compare(list.map(function(e) { return e.word }), ["maison", "course", "house"])
+    compare(list[0].at, 4)
+    // Same word in another language is a different entry.
+    list = Logic.recordHistory(list, "course", "en", 5)
+    compare(list.length, 4)
+    // Invalid input leaves the list alone.
+    compare(Logic.recordHistory(list, "-x", "en", 6).length, 4)
+    compare(Logic.recordHistory(list, "", "en", 6).length, 4)
+    compare(Logic.recordHistory(list, "ok", "EN", 6).length, 4)
+    compare(Logic.recordHistory(list, "ok", "english", 6).length, 4)
+    compare(Logic.recordHistory(list, "x".repeat(65), "en", 6).length, 4)
+    compare(Logic.recordHistory(list, 5, "en", 6).length, 4)
+    // The input list is not mutated.
+    compare(list[0].word, "course")
+  }
+
+  function test_historyCap() {
+    var list = []
+    for (var i = 0; i < 150; i++) list = Logic.recordHistory(list, "w" + i, "en", i)
+    compare(list.length, 100)
+    compare(list[0].word, "w149")
+    compare(list[99].word, "w50")
+  }
+
+  function test_historyRemove() {
+    var list = Logic.recordHistory(Logic.recordHistory([], "a", "en", 1), "a", "fr", 2)
+    list = Logic.removeHistory(list, "a", "fr")
+    compare(list.length, 1)
+    compare(list[0].lang, "en")
+    compare(Logic.removeHistory(list, "zzz", "en").length, 1)
+  }
+
+  function test_historyRoundTrip() {
+    var list = Logic.recordHistory(Logic.recordHistory([], "élève", "fr", 10), "run", "en", 20)
+    var back = Logic.parseHistory(Logic.serializeHistory(list))
+    compare(back, list)
+    compare(JSON.parse(Logic.serializeHistory(list)).version, 1)
+    compare(Logic.parseHistory(Logic.serializeHistory([])), [])
+  }
+
+  function test_historyParseUntrusted() {
+    compare(Logic.parseHistory(""), [])
+    compare(Logic.parseHistory("not json"), [])
+    compare(Logic.parseHistory("[]"), [])
+    compare(Logic.parseHistory('{"entries":5}'), [])
+    compare(Logic.parseHistory('{"entries":[null,5,"x",[]]}'), [])
+    // Bad entries are dropped, good ones kept in order, duplicates dropped.
+    var text = JSON.stringify({ version: 1, entries: [
+      { word: "house", lang: "en", at: 3 },
+      { word: "house", lang: "en", at: 2 },
+      { word: "<img src=x>", lang: "en", at: 1 },
+      { word: "bad\nword", lang: "en", at: 1 },
+      { word: "-opt", lang: "en", at: 1 },
+      { word: "x".repeat(65), lang: "en", at: 1 },
+      { word: "ok", lang: "EN", at: 1 },
+      { word: "ok", lang: "e", at: 1 },
+      { word: "ok", lang: "fr-CA", at: 1 },
+      { word: "ok", lang: 5, at: 1 },
+      { word: 7, lang: "en", at: 1 },
+      { word: " padded ", lang: "en", at: 1 },
+      { word: "maison", lang: "fr", at: "later" },
+      { word: "course", lang: "fr", at: -4 }
+    ] })
+    var got = Logic.parseHistory(text)
+    compare(got.map(function(e) { return e.word }), ["house", "<img src=x>", "padded", "maison", "course"])
+    compare(got[3].at, 0)
+    compare(got[4].at, 0)
+    // More than 100 entries: cut at 100.
+    var many = []
+    for (var i = 0; i < 300; i++) many.push({ word: "w" + i, lang: "en", at: i })
+    compare(Logic.parseHistory(JSON.stringify({ entries: many })).length, 100)
+    // Over 64 KB: ignored whole.
+    compare(Logic.parseHistory(JSON.stringify({ entries: [{ word: "a", lang: "en", at: 1 }], pad: "x".repeat(70000) })), [])
+  }
+
+  function test_historySerializeBounded() {
+    var list = []
+    for (var i = 0; i < 100; i++) list.push({ word: "é".repeat(60) + i, lang: "en", at: i })
+    var text = Logic.serializeHistory(list)
+    verify(text.length <= 65536)
+    verify(Logic.parseHistory(text).length > 0)
+    // Invalid entries are not written.
+    var out = JSON.parse(Logic.serializeHistory([{ word: "-x", lang: "en", at: 1 }, { word: "ok", lang: "en", at: 1 }]))
+    compare(out.entries.length, 1)
+  }
+
+  function test_historySuggestions() {
+    var list = Logic.recordHistory([], "maison", "fr", 1)
+    compare(Logic.historySuggestions(list), [{ word: "maison", lang: "fr", matched: "history" }])
+  }
 }

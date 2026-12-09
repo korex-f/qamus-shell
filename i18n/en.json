@@ -18,5 +18,9 @@
   "lang.en": "EN",
   "lang.fr": "FR",
   "copyLookup.on": "Copy lookup on",
-  "copyLookup.off": "Copy lookup off"
+  "copyLookup.off": "Copy lookup off",
+  "history.recent": "Recent",
+  "history.cleared": "History cleared",
+  "footer.forget": "Ctrl+Del: forget",
+  "footer.clearAll": "Ctrl+Shift+Del: clear all"
 }
