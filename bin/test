@@ -39,10 +39,13 @@ for qml in "$root"/src/*.qml; do
   echo "ok - every Text is PlainText in $(basename "$qml") ($texts)"
 done
 
-bash -n "$root/bin/test" "$root/bin/qamus-lookup-selection" "$root/bin/qamus-ocr-lookup" "$root/bin/qamus-keys" "$root/tests/test-keys"
+bash -n "$root/bin/test" "$root/bin/qamus-clip-read" "$root/bin/qamus-ocr-lookup" "$root/bin/qamus-keys" "$root/tests/test-keys" "$root/tests/test-scripts"
 if command -v shellcheck >/dev/null; then
-  shellcheck "$root/bin/test" "$root/bin/qamus-lookup-selection" "$root/bin/qamus-ocr-lookup" "$root/bin/qamus-keys" "$root/tests/test-keys"
+  shellcheck "$root/bin/test" "$root/bin/qamus-clip-read" "$root/bin/qamus-ocr-lookup" "$root/bin/qamus-keys" "$root/tests/test-keys" "$root/tests/test-scripts"
 fi
+
+# The clipboard reader and the OCR script, with stubs.
+bash "$root/tests/test-scripts"
 
 # The keybinding writer, against scratch copies and a stub hyprctl.
 bash "$root/tests/test-keys"

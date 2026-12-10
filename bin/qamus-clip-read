@@ -1,0 +1,35 @@
+#!/bin/bash
+# Per-change command of `wl-paste --type text --watch` (copy lookup) and of the
+# one-shot `wl-paste --primary --type text --watch` (selection key). wl-paste
+# runs it once per offer, with that offer's content on stdin and
+# CLIPBOARD_STATE describing the same offer, so the privacy check and the read
+# cannot refer to different selections.
+#
+#   qamus-clip-read [--always]
+#
+# Fails closed: unless CLIPBOARD_STATE is exactly "data" (so not sensitive, nil,
+# clear, unset or anything unknown) nothing is read from stdin and nothing is
+# printed. With --always a skipped offer prints {"clip":""} instead, so a
+# one-shot caller does not have to wait for a timeout.
+#
+# Otherwise it reads at most 256 bytes, turns tabs and newlines into spaces,
+# drops other control characters and prints ONE JSON line {"clip":"..."}
+# (built by jq, so the text is only ever a JSON string). Nothing is logged.
+
+set -u
+
+always=0
+[[ ${1:-} == --always ]] && always=1
+
+skip() {
+  ((always)) && printf '%s\n' '{"clip":""}'
+  exit 0
+}
+
+[[ ${CLIPBOARD_STATE-} == data ]] || skip
+
+text=$(head -c 256 | tr '\n\t' '  ' | tr -d '\000-\010\013-\037\177') || skip
+text=${text%"${text##*[![:space:]]}"}
+text=${text#"${text%%[![:space:]]*}"}
+[[ -n $text ]] || skip
+jq -cn --arg t "$text" '{clip: $t}' 2>/dev/null || skip

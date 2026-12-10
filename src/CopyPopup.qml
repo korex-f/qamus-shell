@@ -8,13 +8,15 @@ import qs.Ui
 import "Logic.js" as Logic
 
 // Copy lookup: copy a word anywhere and a small card appears under the mouse
-// pointer. One `wl-paste --watch` process (running only while the setting is
-// on) prints a marker line per clipboard change; the text itself is read once,
-// bounded to 256 bytes, filtered in Logic.js, and looked up offline. Nothing
-// the clipboard held is ever logged or written anywhere, and passwords
-// (x-kde-passwordManagerHint) are skipped before the text is even read.
-// OCR lookup (ocrLookup) reuses the same card: the text comes from the OCR key
-// script instead of the clipboard, passes the same filter, and the card sits under
+// pointer. One `wl-paste --type text --watch bash bin/qamus-clip-read` process
+// (running only while the setting is on): wl-paste hands the script each offer's
+// content on stdin together with CLIPBOARD_STATE for that same offer, and the
+// script prints one bounded JSON line only when the state is "data" (sensitive,
+// empty, unknown or missing state is skipped). The line is filtered in
+// Logic.js and the word is looked up offline through qamus's stdin (never argv).
+// Nothing the clipboard held is ever logged or written anywhere.
+// OCR lookup (ocrLookup) reuses the same card: the plugin runs bin/qamus-ocr-lookup,
+// whose JSON line passes the same filter, and the card sits under
 // the selected region instead of the pointer. It does not depend on the setting.
 // The card is a layer-shell surface with no keyboard focus, so the app you
 // copied from keeps it. Every command is an argv array.
@@ -60,18 +62,22 @@ Item {
   property real lastAt: 0
   property real watchStartedAt: 0
 
-  // Password-manager hint first (exit 3, nothing read), then the text, cut at
-  // 256 bytes. Constant script: clipboard text is never part of a command.
-  readonly property var readCommand: ["sh", "-c",
-    "timeout 2 wl-paste --list-types 2>/dev/null | grep -qx x-kde-passwordManagerHint && exit 3; " +
-    "timeout 2 wl-paste --type text --no-newline 2>/dev/null | head -c 256"]
+  // bin/qamus-clip-read is wl-paste's per-change command: it gets the offer's
+  // content on stdin and CLIPBOARD_STATE for the same offer, skips anything but
+  // "data", and prints one bounded JSON line. Fixed script: no clipboard text in argv.
+  readonly property string clipScript: Logic.fileUrlPath(Qt.resolvedUrl("../bin/qamus-clip-read"))
+  readonly property string ocrScript: Logic.fileUrlPath(Qt.resolvedUrl("../bin/qamus-ocr-lookup"))
 
   Translations { id: strings; directory: Qt.resolvedUrl("../i18n") }
 
   property var readTracker: Logic.createTracker()
   property var lookupTracker: Logic.createTracker()
-  property var readProc: null
   property var lookupProc: null
+  property var ocrProc: null
+  property string ocrMode: "start"
+  property string pendingClip: ""
+  // The OCR key asked for the overlay with the word instead of a card.
+  signal overlayRequested(string query)
 
   // ------------------------------------------------------------ setting
 
@@ -105,10 +111,10 @@ Item {
     id: watcher
     // The initial marker (the clipboard as it already is) fires right after start.
     running: root.lookupEnabled
-    command: ["setpriv", "--pdeathsig", "TERM", "wl-paste", "--type", "text", "--watch", "echo", "c"]
+    command: ["setpriv", "--pdeathsig", "TERM", "wl-paste", "--type", "text", "--watch", "bash", root.clipScript]
     onStarted: root.watchStartedAt = Date.now()
     stdout: SplitParser {
-      onRead: root.marker()
+      onRead: function(data) { root.clipped(data) }
     }
     onExited: if (root.lookupEnabled) watchRestart.restart()
   }
@@ -119,31 +125,50 @@ Item {
     onTriggered: if (root.lookupEnabled && !watcher.running) watcher.running = true
   }
 
-  function marker() {
+  // One line per change, only for an offer that wl-paste marked as plain data.
+  function clipped(line) {
     if (!root.lookupEnabled || root.suspended) return
     if (Date.now() - root.watchStartedAt < 800) return
+    var text = Logic.parseClipLine(line)
+    if (!text) return
+    root.pendingClip = text
     debounce.restart()
   }
 
   Timer {
     id: debounce
     interval: Logic.COPY_DEBOUNCE_MS
-    onTriggered: root.startRead()
+    onTriggered: root.startLookup()
   }
 
   // ------------------------------------------------------------ lookup
 
-  function startRead() {
+  function startLookup() {
+    var word = Logic.copyCandidate(root.pendingClip)
+    root.pendingClip = ""
     if (!root.lookupEnabled || root.suspended) return
     root.ocrRegion = null
-    root.killProc(root.readProc)
     root.killProc(root.lookupProc)
     lookupTracker.cancel()
+    if (!word) return
+    var now = Date.now()
+    if (Logic.isRepeatCopy(root.lastWord, root.lastAt, word, now)) return
+    root.lastWord = word
+    root.lastAt = now
     var id = readTracker.begin()
     root.pendingPointer = null
-    // The pointer is where the word is right now; read it in parallel.
+    // The pointer is where the word is right now.
     root.spawn("cursor", id, ["hyprctl", "cursorpos", "-j"])
-    root.readProc = root.spawn("read", id, root.readCommand)
+    var lid = lookupTracker.begin()
+    root.lookupProc = root.spawn("suggest", lid, [root.bin, "suggest", "--stdin", "--limit", "1", "--json"], word)
+  }
+
+  // OCR key: run bin/qamus-ocr-lookup (drag a box; prints one JSON line) and
+  // show the card. The script gets no arguments and the text is never in argv.
+  function startOcr(mode) {
+    if (root.ocrProc && root.ocrProc.running) return
+    root.ocrMode = mode
+    root.ocrProc = root.spawn("ocr", 0, ["bash", root.ocrScript])
   }
 
   // OCR key: text recognised in a region (global logical pixels). An explicit
@@ -160,7 +185,7 @@ Item {
     root.ocrWord = word
     root.pendingPointer = { x: region.x + region.w / 2, y: region.y + region.h / 2 }
     var id = lookupTracker.begin()
-    root.lookupProc = root.spawn("suggest", id, [root.bin, "suggest", word, "--limit", "1", "--json"])
+    root.lookupProc = root.spawn("suggest", id, [root.bin, "suggest", "--stdin", "--limit", "1", "--json"], word)
   }
 
   // Not a dictionary word: say so, with the first fuzzy suggestion when qamus has one.
@@ -181,8 +206,9 @@ Item {
     if (proc && proc.running) proc.running = false
   }
 
-  function spawn(kind, id, argv) {
-    var proc = procComponent.createObject(root, { kind: kind, reqId: id, command: argv })
+  // stdin: text written to the process's stdin (then closed), never put in argv.
+  function spawn(kind, id, argv, stdin) {
+    var proc = procComponent.createObject(root, { kind: kind, reqId: id, command: argv, stdinText: stdin || "" })
     proc.running = true
     return proc
   }
@@ -199,16 +225,16 @@ Item {
       if (readTracker.isCurrent(id)) root.pendingPointer = Logic.parseCursor(output)
       return
     }
-    if (kind === "read") {
-      if (!readTracker.isCurrent(id) || code !== 0) return
-      var word = Logic.copyCandidate(output)
-      if (!word) return
-      var now2 = Date.now()
-      if (Logic.isRepeatCopy(root.lastWord, root.lastAt, word, now2)) return
-      root.lastWord = word
-      root.lastAt = now2
-      var lid = lookupTracker.begin()
-      root.lookupProc = root.spawn("suggest", lid, [root.bin, "suggest", word, "--limit", "1", "--json"])
+    if (kind === "ocr") {
+      var shot = code === 0 ? Logic.parseOcrLine(output) : null
+      if (!shot) return
+      if (root.ocrMode === "overlay") {
+        var query = Logic.ocrCandidate(shot.text)
+        if (query) root.overlayRequested(query)
+        else root.notify(strings.t("ocr.none"))
+        return
+      }
+      root.ocrLookup(shot.text, shot.region)
       return
     }
     if (!lookupTracker.isCurrent(id)) return
@@ -220,7 +246,7 @@ Item {
         return
       }
       root.lookTarget = target
-      root.lookupProc = root.spawn("preview", id, [root.bin, target.word, "-l", target.lang, "--offline", "--json"])
+      root.lookupProc = root.spawn("preview", id, [root.bin, "lookup", "--stdin", "-l", target.lang, "--offline", "--json"], target.word)
     } else if (kind === "preview") {
       var parsed = Logic.parsePreview(output, code)
       var card = parsed.state === "ok" ? Logic.popupModel(parsed.view) : null
@@ -262,7 +288,7 @@ Item {
     debounce.stop()
     readTracker.cancel()
     lookupTracker.cancel()
-    root.killProc(root.readProc)
+    root.pendingClip = ""
     root.killProc(root.lookupProc)
     root.ocrRegion = null
     root.hide()
@@ -314,6 +340,14 @@ Item {
       property string output: ""
       property bool exited: false
       property bool collected: false
+      property string stdinText: ""
+      stdinEnabled: stdinText !== ""
+      onStarted: {
+        if (proc.stdinText !== "") {
+          proc.write(proc.stdinText + "\n")
+          proc.stdinEnabled = false   // closes stdin: qamus reads the first line
+        }
+      }
 
       stdout: StdioCollector {
         waitForEnd: true

@@ -181,24 +181,99 @@ TestCase {
   }
 
   function test_ocrPayload() {
-    var p = Logic.parsePayload('{"ocr":"house\\n","region":{"x":100,"y":200,"w":50,"h":20}}')
-    compare(p.query, "")
-    compare(p.ocr.text, "house")
-    compare(p.ocr.region.x, 100)
-    compare(p.ocr.region.h, 20)
-    compare(Logic.parsePayload('{"query":"a"}').ocr, null)
-    // A bad region keeps the payload an OCR one (so the overlay stays closed) but unusable.
-    compare(Logic.parsePayload('{"ocr":"house"}').ocr.region, null)
-    compare(Logic.parsePayload('{"ocr":"house","region":{"x":1,"y":2,"w":0,"h":5}}').ocr.region, null)
-    compare(Logic.parsePayload('{"ocr":"house","region":{"x":1,"y":2,"w":-4,"h":5}}').ocr.region, null)
-    compare(Logic.parsePayload('{"ocr":"house","region":{"x":"1","y":2,"w":4,"h":5}}').ocr.region, null)
-    compare(Logic.parsePayload('{"ocr":"house","region":{"x":1e9,"y":2,"w":4,"h":5}}').ocr.region, null)
-    compare(Logic.parsePayload('{"ocr":"house","region":{"x":1,"y":2,"w":4}}').ocr.region, null)
-    compare(Logic.parsePayload('{"ocr":"house","region":[1,2,3,4]}').ocr.region, null)
-    compare(Logic.parsePayload('{"ocr":7}').ocr, null)
-    compare(Logic.parsePayload('{"ocr":"' + "x".repeat(1000) + '","region":{"x":1,"y":2,"w":4,"h":5}}').ocr.text.length, 512)
-    // The negative origin of a monitor to the left is fine.
-    compare(Logic.parsePayload('{"ocr":"a","region":{"x":-1920,"y":10,"w":40,"h":12}}').ocr.region.x, -1920)
+    compare(Logic.parsePayload('{"ocr":"start"}').ocr, "start")
+    compare(Logic.parsePayload('{"ocr":"overlay"}').ocr, "overlay")
+    compare(Logic.parsePayload('{"ocr":"start"}').query, "")
+    compare(Logic.parsePayload('{"query":"a"}').ocr, "")
+    // Recognised text never comes in through the payload any more.
+    compare(Logic.parsePayload('{"ocr":"house","region":{"x":1,"y":2,"w":4,"h":5}}').ocr, "")
+    compare(Logic.parsePayload('{"ocr":7}').ocr, "")
+  }
+
+  function test_parseOcrLine() {
+    var p = Logic.parseOcrLine('{"text":"house","region":{"x":100,"y":200,"w":50,"h":20}}')
+    compare(p.text, "house")
+    compare(p.region.x, 100)
+    compare(p.region.h, 20)
+    compare(Logic.parseOcrLine('{"text":"ice\\ncream\\u0000x","region":{"x":1,"y":2,"w":4,"h":5}}').text, "ice cream x")
+    compare(Logic.parseOcrLine('{"text":"","region":{"x":1,"y":2,"w":4,"h":5}}').text, "")
+    compare(Logic.parseOcrLine('{"text":"a","region":{"x":-1920,"y":10,"w":40,"h":12}}').region.x, -1920)
+    compare(Logic.parseOcrLine(""), null)
+    compare(Logic.parseOcrLine("not json"), null)
+    compare(Logic.parseOcrLine('[]'), null)
+    compare(Logic.parseOcrLine('{"text":"house"}'), null)
+    compare(Logic.parseOcrLine('{"text":7,"region":{"x":1,"y":2,"w":4,"h":5}}'), null)
+    compare(Logic.parseOcrLine('{"text":"a","region":{"x":1,"y":2,"w":0,"h":5}}'), null)
+    compare(Logic.parseOcrLine('{"text":"a","region":{"x":1,"y":2,"w":-4,"h":5}}'), null)
+    compare(Logic.parseOcrLine('{"text":"a","region":{"x":"1","y":2,"w":4,"h":5}}'), null)
+    compare(Logic.parseOcrLine('{"text":"a","region":{"x":1e9,"y":2,"w":4,"h":5}}'), null)
+    compare(Logic.parseOcrLine('{"text":"a","region":{"x":1,"y":2,"w":4}}'), null)
+    compare(Logic.parseOcrLine('{"text":"a","region":[1,2,3,4]}'), null)
+    compare(Logic.parseOcrLine('{"text":"' + "x".repeat(3000) + '","region":{"x":1,"y":2,"w":4,"h":5}}'), null)
+  }
+
+  function test_parseClipLine() {
+    compare(Logic.parseClipLine('{"clip":"maison"}'), "maison")
+    compare(Logic.parseClipLine('{"clip":"say \\"hi\\""}'), 'say "hi"')
+    compare(Logic.parseClipLine('{"clip":""}'), "")
+    compare(Logic.parseClipLine(""), "")
+    compare(Logic.parseClipLine("maison"), "")
+    compare(Logic.parseClipLine("not json"), "")
+    compare(Logic.parseClipLine('[]'), "")
+    compare(Logic.parseClipLine('{"clip":5}'), "")
+    compare(Logic.parseClipLine('{"other":"maison"}'), "")
+    // anything beyond the one key is not our script's output
+    compare(Logic.parseClipLine('{"clip":"maison","state":"data"}'), "")
+    compare(Logic.parseClipLine(5), "")
+    compare(Logic.parseClipLine('{"clip":"' + "a".repeat(300) + '"}'), "")
+    compare(Logic.parseClipLine('{"clip":"' + "a".repeat(3000) + '"}'), "")
+  }
+
+  function test_clipLineThenFilter() {
+    // A line is not yet a word: the copy filter still applies.
+    compare(Logic.copyCandidate(Logic.parseClipLine('{"clip":"hunter2!"}')), "")
+    compare(Logic.copyCandidate(Logic.parseClipLine('{"clip":"https://example.com/x"}')), "")
+    compare(Logic.copyCandidate(Logic.parseClipLine('{"clip":"maison"}')), "maison")
+  }
+
+  function test_parseVersion() {
+    compare(Logic.parseVersion("qamus 0.1.6"), [0, 1, 6])
+    compare(Logic.parseVersion("qamus 0.1.6\n"), [0, 1, 6])
+    compare(Logic.parseVersion("qamus 10.20.30"), [10, 20, 30])
+    compare(Logic.parseVersion("qamus 0.2.0-dev"), [0, 2, 0])
+    compare(Logic.parseVersion("qamus 0.1.6+abc.1"), [0, 1, 6])
+    compare(Logic.parseVersion("qamus 0.1"), null)
+    compare(Logic.parseVersion("qamus"), null)
+    compare(Logic.parseVersion("other 0.1.6"), null)
+    compare(Logic.parseVersion("qamus 0.1.6 extra"), null)
+    compare(Logic.parseVersion("qamus 0.1.x"), null)
+    compare(Logic.parseVersion(""), null)
+    compare(Logic.parseVersion(null), null)
+    compare(Logic.parseVersion("qamus " + "1".repeat(300)), null)
+  }
+
+  function test_compareVersions() {
+    compare(Logic.compareVersions([0, 1, 6], [0, 1, 6]), 0)
+    compare(Logic.compareVersions([0, 1, 5], [0, 1, 6]), -1)
+    compare(Logic.compareVersions([0, 1, 10], [0, 1, 6]), 1)
+    compare(Logic.compareVersions([0, 2, 0], [0, 1, 99]), 1)
+    compare(Logic.compareVersions([1, 0, 0], [0, 9, 9]), 1)
+    compare(Logic.compareVersions([0, 0, 9], [0, 1, 0]), -1)
+  }
+
+  function test_binaryState() {
+    compare(Logic.binaryState("qamus 0.1.6\n", 0), "ok")
+    compare(Logic.binaryState("qamus 0.1.7\n", 0), "ok")
+    compare(Logic.binaryState("qamus 0.2.0-dev\n", 0), "ok")
+    compare(Logic.binaryState("qamus 1.0.0\n", 0), "ok")
+    compare(Logic.binaryState("qamus 0.1.5\n", 0), "old")
+    compare(Logic.binaryState("qamus 0.1.4\n", 0), "old")
+    // an unreadable version is not good enough for --stdin
+    compare(Logic.binaryState("", 0), "old")
+    compare(Logic.binaryState("something else\n", 0), "old")
+    // did not run at all (not found: exit 127; killed: -1)
+    compare(Logic.binaryState("", 127), "missing")
+    compare(Logic.binaryState("qamus 0.1.6\n", -1), "missing")
   }
 
   function test_placeBelowRect() {
@@ -231,13 +306,15 @@ TestCase {
     compare(Logic.moveIndex(0, 1, 0), 0)
   }
 
-  function test_selectionPayloadIsFiltered() {
-    compare(Logic.parsePayload('{"selection":"maison"}').query, "maison")
-    compare(Logic.parsePayload('{"selection":"  house\\n"}').query, "house")
+  function test_selectionPayload() {
+    // The key sends a fixed payload; the text is read by the plugin, never carried here.
+    compare(Logic.parsePayload('{"selection":"primary"}').selection, "primary")
+    compare(Logic.parsePayload('{"selection":"primary"}').query, "")
+    compare(Logic.parsePayload('{"selection":"maison"}').selection, "")
+    compare(Logic.parsePayload('{"selection":"maison"}').query, "")
     compare(Logic.parsePayload('{"selection":"hunter2!"}').query, "")
-    compare(Logic.parsePayload('{"selection":"https://example.com/x"}').query, "")
-    compare(Logic.parsePayload('{"selection":"sk-AbC123xyz"}').query, "")
-    compare(Logic.parsePayload('{"selection":"a whole sentence that is far too long to be a word"}').query, "")
+    compare(Logic.parsePayload('{"selection":5}').selection, "")
+    compare(Logic.parsePayload('{"query":"a"}').selection, "")
     // An explicit query (bar widget, typed payloads) is not filtered.
     compare(Logic.parsePayload('{"query":"hou"}').query, "hou")
   }
@@ -1038,7 +1115,13 @@ TestCase {
   }
 
   function test_keysResultAndPayload() {
-    verify(Logic.parseKeysResult('{"ok":true,"changed":true,"reloaded":true}', 0).ok)
+    verify(Logic.parseKeysResult('{"ok":true,"changed":true,"reloaded":true,"verified":true}', 0).ok)
+    // saved only when verified (a result without it fails closed); no block to remove is fine
+    verify(!Logic.parseKeysResult('{"ok":true,"changed":true,"reloaded":true}', 0).ok)
+    verify(!Logic.parseKeysResult('{"ok":true,"changed":true,"reloaded":false,"verified":false}', 0).ok)
+    verify(Logic.parseKeysResult('{"ok":true,"changed":false}', 0).ok)
+    verify(Logic.parseKeysResult('{"ok":false,"error":"x","restored":true}', 1).restored)
+    verify(!Logic.parseKeysResult('{"ok":false,"error":"x","restored":false}', 1).restored)
     var bad = Logic.parseKeysResult('{"ok":false,"error":"Hyprland reported a config error"}', 1)
     verify(!bad.ok)
     compare(bad.error, "Hyprland reported a config error")

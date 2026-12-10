@@ -33,20 +33,20 @@ function clean(value, max) {
 }
 
 function parsePayload(raw) {
-  var out = { query: "", popup: "", history: "", keys: "", ocr: null }
+  var out = { query: "", popup: "", history: "", keys: "", ocr: "", selection: "" }
   if (typeof raw !== "string" || raw.length === 0 || raw.length > 4096) return out
   try {
     var data = JSON.parse(raw)
     if (data && typeof data === "object") {
+      // {"query": text} comes from the bar widget and the plugin itself.
       if (typeof data.query === "string") out.query = clean(data.query, MAX_QUERY)
-      // {"selection": text} comes from the selection key: the highlighted text
-      // is untrusted (it may be a password or a token), so it becomes the query
-      // only when it passes the same filter as the copy lookup.
-      else if (typeof data.selection === "string") out.query = copyCandidate(data.selection)
-      // {"ocr": text, "region": {x, y, w, h}} comes from the OCR key: a card under the
-      // region, never the overlay. A payload without a sane region is ignored (ocr
-      // stays with region null so the caller does nothing).
-      if (typeof data.ocr === "string") out.ocr = { text: ocrText(data.ocr), region: parseRegion(data.region) }
+      // {"selection": "primary"} comes from the selection key. The key never carries
+      // the text: the plugin reads the primary selection itself (see parseClipLine).
+      else if (data.selection === "primary") out.selection = "primary"
+      // {"ocr": "start"|"overlay"} comes from the OCR key. The plugin runs
+      // bin/qamus-ocr-lookup itself and gets the text from its stdout
+      // (parseOcrLine); "overlay" opens the overlay with the word instead of a card.
+      if (data.ocr === "start" || data.ocr === "overlay") out.ocr = data.ocr
       // {"popup": "toggle"|"on"|"off"} switches the copy lookup; it never opens the overlay.
       if (typeof data.popup === "string" && POPUP_COMMANDS.hasOwnProperty(data.popup)) out.popup = data.popup
       // {"history": "clear"} forgets every recent word; it never opens the overlay.
@@ -56,6 +56,63 @@ function parsePayload(raw) {
     }
   } catch (e) {}
   return out
+}
+
+// qamus 0.1.6 added `suggest --stdin` and `lookup --stdin`: the text being
+// looked up is written to the process's stdin and never put in argv.
+var MIN_QAMUS = [0, 1, 6]
+var MAX_VERSION_TEXT = 200
+
+// `qamus --version` ("qamus 0.1.6", maybe with a suffix) -> [major, minor, patch] or null.
+function parseVersion(text) {
+  if (typeof text !== "string" || text.length === 0 || text.length > MAX_VERSION_TEXT) return null
+  var m = /^qamus ([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})(?:[-+][0-9A-Za-z.+-]*)?\s*$/.exec(text)
+  return m ? [parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10)] : null
+}
+
+// -1, 0 or 1.
+function compareVersions(a, b) {
+  for (var i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1
+  }
+  return 0
+}
+
+// Result of the one-time binary check: "ok", "old" (found, but older than
+// MIN_QAMUS or not a qamus we can read the version of) or "missing" (did not run).
+function binaryState(output, exitCode) {
+  if (exitCode !== 0) return "missing"
+  var v = parseVersion(String(output).replace(/\s+$/, ""))
+  return v && compareVersions(v, MIN_QAMUS) >= 0 ? "ok" : "old"
+}
+
+// One line of bin/qamus-clip-read: {"clip": "text"} -> the text ("" when the
+// line is not exactly that, too long, or empty). The text still goes through
+// copyCandidate before anything is looked up.
+var CLIP_LINE_MAX = 2048
+function parseClipLine(line) {
+  if (typeof line !== "string" || line.length === 0 || line.length > CLIP_LINE_MAX) return ""
+  try {
+    var data = JSON.parse(line)
+    if (data && typeof data === "object" && !Array.isArray(data) && typeof data.clip === "string"
+        && Object.keys(data).length === 1)
+      return data.clip.length <= 4 * COPY_MAX_CHARS ? data.clip : ""
+  } catch (e) {}
+  return ""
+}
+
+// The whole stdout of bin/qamus-ocr-lookup: {"text", "region"} -> {text, region}
+// with the text cleaned and a sane region, or null (cancelled, or not that shape).
+function parseOcrLine(output) {
+  if (typeof output !== "string" || output.length === 0 || output.length > CLIP_LINE_MAX) return null
+  try {
+    var data = JSON.parse(output)
+    if (!data || typeof data !== "object" || typeof data.text !== "string") return null
+    var region = parseRegion(data.region)
+    return region ? { text: ocrText(data.text), region: region } : null
+  } catch (e) {
+    return null
+  }
 }
 
 var OCR_MAX_CHARS = 512
@@ -1147,13 +1204,15 @@ function needsKeysPrompt(status, entry) {
   return !!(status && status.ok && !status.block && status.legacy.length === 0)
 }
 
-// `qamus-keys write|remove` output -> {ok, error}.
+// `qamus-keys write|remove` output -> {ok, error, reloaded, restored}. A change counts as
+// saved only when the writer says it verified it against the live Hyprland.
 function parseKeysResult(text, exitCode) {
   var doc = null
   try { doc = JSON.parse(String(text)) } catch (e) {}
-  if (doc && doc.ok === true && exitCode === 0) return { ok: true, error: "", reloaded: doc.reloaded === true }
+  if (doc && doc.ok === true && exitCode === 0 && (doc.verified === true || doc.changed === false))
+    return { ok: true, error: "", reloaded: doc.reloaded === true, restored: false }
   var msg = doc && typeof doc.error === "string" ? clean(doc.error, 400) : ""
-  return { ok: false, error: msg, reloaded: false }
+  return { ok: false, error: msg, reloaded: false, restored: !!(doc && doc.restored === true) }
 }
 
 // Plugin file path from a file:// URL (Qt.resolvedUrl).

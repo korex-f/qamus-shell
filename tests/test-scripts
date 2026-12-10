@@ -1,0 +1,138 @@
+#!/bin/bash
+# Tests bin/qamus-clip-read (CLIPBOARD_STATE handling, bounds) and
+# bin/qamus-ocr-lookup (output format) with stubs. No clipboard, screen or
+# Wayland session is used.
+
+set -uo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+
+fails=0
+checks=0
+ok() { checks=$((checks + 1)); }
+bad() { checks=$((checks + 1)); fails=$((fails + 1)); echo "FAIL: $*" >&2; }
+expect_eq() { if [[ $2 == "$3" ]]; then ok; else bad "$1: expected [$3] got [$2]"; fi; }
+
+clip=$root/bin/qamus-clip-read
+
+# --- qamus-clip-read: run with a state (or unset) and stdin
+read_with() { # $1 = state or "unset"; $2.. = extra args; stdin = the offer
+  local state=$1
+  shift
+  if [[ $state == unset ]]; then
+    env -u CLIPBOARD_STATE "$clip" "$@"
+  else
+    CLIPBOARD_STATE=$state "$clip" "$@"
+  fi
+}
+
+expect_eq "data" "$(printf 'maison' | read_with data)" '{"clip":"maison"}'
+expect_eq "data trailing newline" "$(printf 'house\n' | read_with data)" '{"clip":"house"}'
+for state in sensitive nil clear unset bogus "" "data " DATA; do
+  label=${state:-empty}
+  expect_eq "state [$label] prints nothing" "$(printf 'maison' | read_with "${state:-}" )" ""
+done
+# CLIPBOARD_STATE set to the empty string behaves as unknown
+expect_eq "empty state" "$(printf 'maison' | CLIPBOARD_STATE= "$clip")" ""
+expect_eq "unset state" "$(printf 'maison' | read_with unset)" ""
+# a skipped offer never reads stdin: a writer that would block forever is fine
+expect_eq "sensitive does not read stdin" "$( (sleep 5 | CLIPBOARD_STATE=sensitive timeout 2 "$clip"; echo "rc=$?") )" "rc=0"
+
+# --always: skipped offers still answer, with an empty clip
+expect_eq "always sensitive" "$(printf 'x' | read_with sensitive --always)" '{"clip":""}'
+expect_eq "always unset" "$(printf 'x' | read_with unset --always)" '{"clip":""}'
+expect_eq "always nil" "$(read_with nil --always </dev/null)" '{"clip":""}'
+expect_eq "always data" "$(printf 'maison' | read_with data --always)" '{"clip":"maison"}'
+expect_eq "always empty data" "$(printf '' | read_with data --always)" '{"clip":""}'
+
+# bounds: at most 256 bytes
+long=$(head -c 5000 /dev/zero | tr '\0' 'a')
+out=$(printf '%s' "$long" | read_with data)
+expect_eq "256 bytes kept" "$(jq -r '.clip | length' <<<"$out")" 256
+expect_eq "one line only" "$(printf '%s\n' "$out" | wc -l)" 1
+
+# control characters: tabs and newlines become spaces, the rest is dropped
+out=$(printf 'a\tb\nc\001d\002e\033[31mf\177g\r\n' | read_with data)
+expect_eq "controls" "$(jq -r .clip <<<"$out")" "a b cde[31mfg"
+expect_eq "no raw control in output" "$(printf '%s' "$out" | tr -d '\040-\176' | wc -c)" 0
+# NUL bytes
+out=$(printf 'ab\000cd' | read_with data)
+expect_eq "NUL dropped" "$(jq -r .clip <<<"$out")" "abcd"
+# whitespace-only and control-only offers print nothing
+expect_eq "blank" "$(printf ' \n\t ' | read_with data)" ""
+expect_eq "control only" "$(printf '\001\002' | read_with data)" ""
+# quotes and backslashes survive as JSON
+out=$(printf 'say "hi" \\ there' | read_with data)
+expect_eq "json escaping" "$(jq -r .clip <<<"$out")" 'say "hi" \ there'
+# invalid UTF-8 still yields valid JSON
+out=$(printf 'caf\xc3\xa9 \xff\xfe' | read_with data)
+expect_eq "invalid utf8 is valid json" "$(jq -e 'has("clip")' <<<"$out")" true
+# multibyte cut mid-character at the 256 byte bound is still valid JSON
+long=$(printf 'é%.0s' $(seq 1 200))
+out=$(printf '%s' "$long" | read_with data)
+expect_eq "multibyte cut valid json" "$(jq -e 'has("clip")' <<<"$out")" true
+
+# --- qamus-ocr-lookup with stubs
+stub=$scratch/stub
+mkdir -p "$stub" "$scratch/run"
+cat >"$stub/slurp" <<'S'
+#!/bin/bash
+[[ -n ${STUB_CANCEL:-} ]] && exit 1
+printf '%s\n' "${STUB_REGION:-100 200 50 20}"
+S
+cat >"$stub/grim" <<'S'
+#!/bin/bash
+for last; do :; done
+printf 'png' >"$last"
+S
+cat >"$stub/tesseract" <<'S'
+#!/bin/bash
+if [[ ${1:-} == --list-langs ]]; then printf 'List of available languages (2):\neng\nfra\n'; exit 0; fi
+printf '%b' "${STUB_TEXT-house\n}"
+S
+cat >"$stub/omarchy-notification-send" <<'S'
+#!/bin/bash
+echo "$*" >>"$STUB_NOTIFY"
+S
+chmod +x "$stub"/*
+export STUB_NOTIFY=$scratch/notify
+export XDG_RUNTIME_DIR=$scratch/run
+ocr=$root/bin/qamus-ocr-lookup
+ocr_run() { PATH=$stub:$PATH "$ocr" "$@"; }
+
+out=$(ocr_run)
+expect_eq "ocr text" "$(jq -r .text <<<"$out")" house
+expect_eq "ocr region" "$(jq -c .region <<<"$out")" '{"x":100,"y":200,"w":50,"h":20}'
+expect_eq "ocr one line" "$(printf '%s\n' "$out" | wc -l)" 1
+expect_eq "ocr only text and region" "$(jq -c 'keys' <<<"$out")" '["region","text"]'
+expect_eq "ocr temp image removed" "$(ls "$scratch/run" | wc -l)" 0
+
+out=$(STUB_REGION='-1920 10 40 12' ocr_run)
+expect_eq "ocr negative x" "$(jq -r .region.x <<<"$out")" -1920
+
+out=$(STUB_TEXT='  two\nlines\t\001 here  ' ocr_run)
+expect_eq "ocr controls cleaned" "$(jq -r .text <<<"$out")" "two lines  here"
+
+out=$(STUB_TEXT="$(head -c 3000 /dev/zero | tr '\0' 'b')" ocr_run)
+expect_eq "ocr text bounded" "$(jq -r '.text | length' <<<"$out")" 512
+
+out=$(STUB_TEXT='' ocr_run)
+expect_eq "ocr nothing recognised keeps region" "$(jq -r '.text' <<<"$out")" ""
+expect_eq "ocr nothing recognised region" "$(jq -r '.region.w' <<<"$out")" 50
+
+out=$(STUB_CANCEL=1 ocr_run)
+expect_eq "ocr cancelled prints nothing" "$out" ""
+expect_eq "ocr cancelled temp removed" "$(ls "$scratch/run" | wc -l)" 0
+
+out=$(STUB_REGION='1 2 0 5' ocr_run)
+expect_eq "ocr zero width prints nothing" "$out" ""
+out=$(STUB_REGION='a b c d' ocr_run; echo "rc=$?")
+expect_eq "ocr garbage region fails" "$out" "rc=1"
+
+if ((fails > 0)); then
+  echo "$fails of $checks script checks failed" >&2
+  exit 1
+fi
+echo "ok - qamus-clip-read and qamus-ocr-lookup ($checks checks)"

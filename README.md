@@ -13,20 +13,20 @@ A dictionary overlay for the [Omarchy](https://omarchy.org/) shell, built on [qa
 - A "Recent" list of the words you looked up, shown when the query is empty.
 - Save words to a vocabulary file you can import into Anki (`Ctrl+S`, or the star on the copy-lookup card).
 - Pick your own keybindings in a prompt (written to `bindings.lua` only when you press Save).
-- Misspelled words get a "Did you mean" list (qamus 0.1.5 or newer).
+- Misspelled words get a "Did you mean" list.
 - An optional bar widget: click for the overlay, right click for the switches and recent words.
 - Follows the Omarchy theme and language (English and French).
 
-The plugin has no dictionary logic of its own. It runs `qamus suggest` and `qamus <word> --offline --json` and shows the answer as plain text.
+The plugin has no dictionary logic of its own. It runs `qamus suggest --stdin` and `qamus lookup --stdin --offline --json` (the word is written to qamus's standard input, never put in a command line) and shows the answer as plain text.
 
 ## Requirements
 
 | What | Why |
 |---|---|
-| `qamus` 0.1.4 or newer (0.1.5 for the "Did you mean" list), on the shell's `PATH` | the dictionary. Install options: [github.com/korex-f/qamus#install](https://github.com/korex-f/qamus#install) (Homebrew, Nix, release binaries, .deb/.rpm, an Arch PKGBUILD, or from source) |
+| `qamus` 0.1.6 or newer (it adds `--stdin`), on the shell's `PATH`; an older one shows "qamus 0.1.6 or newer is required" | the dictionary. Install options: [github.com/korex-f/qamus#install](https://github.com/korex-f/qamus#install) (Homebrew, Nix, release binaries, .deb/.rpm, an Arch PKGBUILD, or from source) |
 | the en-fr data pack: `qamus data install en-fr` | offline entries |
-| `wl-clipboard` (`wl-copy`, `wl-paste`) | copy a translation, copy lookup, selection key |
-| `jq` | the selection key and the OCR key |
+| `wl-clipboard` 2.3.0 or newer (`wl-copy`, `wl-paste`) | copy a translation, copy lookup, selection key (2.3.0 sets `CLIPBOARD_STATE` for the privacy check) |
+| `jq` | the clipboard reader, the OCR script and the key writer |
 | `tesseract` with `tesseract-data-eng` (add `tesseract-data-fra` for French text), `slurp`, `grim` | the OCR key (already on a stock Omarchy except possibly the French data: install the `tesseract-data-fra` package with your package manager) |
 | Omarchy 4.6 or newer | the shell |
 
@@ -59,8 +59,9 @@ What it writes, and when:
 
 - Only when you press **Save** (or **Remove keys**). Nothing is written when you open the view, skip it, or close it.
 - Only one marked block of `~/.config/hypr/bindings.lua` (or `$XDG_CONFIG_HOME/hypr/bindings.lua`), between `-- qamus: begin` and `-- qamus: end`; the block is replaced if it exists, else appended. No other line is touched. A symlinked `bindings.lua` is followed and edited in place.
-- The lines come from fixed templates in `bin/qamus-keys` (`o.bind("COMBO", "Dictionary ...", command)`); the commands cannot be changed from the view. The scripts are referenced as `os.getenv("HOME") .. "/.config/omarchy/plugins/io.github.korex-f.qamus/bin/..."` (an absolute path if the plugin lives outside your home).
-- Before writing, a backup `bindings.lua.qamus-bak.<epoch>` is made next to the file (the newest 3 are kept). The write goes through a temporary file and a rename, then `hyprctl reload` and `hyprctl configerrors` run; if Hyprland reports a new error the backup is restored, Hyprland is reloaded again and the view shows the error.
+- The lines come from fixed templates in `bin/qamus-keys` (`o.bind("COMBO", "Dictionary ...", command)`); the commands cannot be changed from the view. Each command is an `omarchy-shell shell toggle|summon io.github.korex-f.qamus '<fixed JSON>'` line (`{"selection":"primary"}`, `{"ocr":"start"}`, `{"popup":"toggle"}`); no script path and no text from your screen or clipboard is ever in a key command.
+- Before writing, a backup `bindings.lua.qamus-bak.<epoch>` is made next to the file (the newest 3 are kept). The write goes through a temporary file and a rename, then `hyprctl reload` and `hyprctl -j configerrors` run. Any failure to verify counts as a failed save: `hyprctl reload` failing, `configerrors` failing or answering something that is not a JSON list, or a new config error. The original file is then restored from the backup (and compared byte for byte), Hyprland is reloaded again, and the view shows what failed and whether the restore and the second reload worked (a failure to restore is reported loudly, with the backup's path).
+- It needs a running Hyprland session (`HYPRLAND_INSTANCE_SIGNATURE` set and `hyprctl` on `PATH`), because that is the only way to check the keys. Outside one (a TTY, ssh, a script run by hand) it refuses with a message and writes nothing. It also refuses when `hyprctl configerrors` cannot be read before the write.
 - If `bindings.lua` has older, unmarked qamus lines (the manual method below), the view warns about them and does not delete them. Remove them by hand, or the keys are bound twice.
 
 The writer is a plain script you can run yourself: `bin/qamus-keys status`, `bin/qamus-keys write --json '{"binds":{"open":"SUPER + CTRL + Q","ocr":null}}'`, `bin/qamus-keys remove`. It needs `jq`, needs no elevated privileges, uses no network, and runs nothing but `hyprctl`.
@@ -88,7 +89,7 @@ Or copy the `o.bind` lines from `hypr/qamus.lua` and change the keys. Check that
 |---|---|
 | `SUPER` + `CTRL` + `Q` | toggle the dictionary |
 | `SUPER` + `ALT` + `Q` | OCR lookup: drag a box around text anywhere on screen and a card appears under it (see below) |
-| `SUPER` + `SHIFT` + `CTRL` + `Q` | open it with the highlighted text (primary selection) as the query, only when it looks like a word or short phrase (same filter as the copy lookup) and no password manager marked it; otherwise it opens empty |
+| `SUPER` + `SHIFT` + `CTRL` + `Q` | open it with the highlighted text (primary selection) as the query, only when it looks like a word or short phrase (same filter as the copy lookup) and the selection was plain data (not marked sensitive); otherwise it opens empty |
 | `SUPER` + `CTRL` + `ALT` + `Q` | copy lookup on or off |
 
 Inside the overlay:
@@ -140,22 +141,24 @@ Copy a word with `Ctrl+C` in any app (double-click it first) and a small card ap
 
 Privacy rules, because the clipboard can hold passwords:
 
-- One `wl-paste --type text --watch` process prints a marker per change. Nothing is read until a 250 ms debounce passes, and nothing is read when the offered types include `x-kde-passwordManagerHint` (password managers set it).
-- The text is read once and cut at 256 bytes. It is ignored unless, after trimming whitespace and punctuation, it is at most 48 characters and 3 words, made of letters of any script, spaces, apostrophes and hyphens. Digits, newlines, URLs, paths, identifiers such as `foo_bar` or `fooBar()`, and anything with symbols are skipped silently.
-- Only then does `qamus suggest` run, and the card shows only for a real word (an exact match or an inflection), not for a prefix.
-- Commands are argument vectors; the clipboard text is never part of a shell string, never logged and never written to disk.
+- One long-running `wl-paste --type text --watch bin/qamus-clip-read` process. For each clipboard change `wl-paste` starts the script with that offer's content on its standard input and `CLIPBOARD_STATE` set for that same offer, so the privacy check and the read cannot refer to different selections (there is no separate "list the types, then read" step, and no second `wl-paste` call).
+- The script prints nothing unless `CLIPBOARD_STATE` is exactly `data`. `sensitive` (wl-clipboard sets it when the offer carries `x-kde-passwordManagerHint`, which password managers use), `nil`, `clear`, an unknown value and an unset variable (an older `wl-paste`, or a different clipboard tool) are all skipped, and in those cases stdin is not even read. It fails closed.
+- Otherwise it reads at most 256 bytes, turns tabs and newlines into spaces, drops other control characters and prints one JSON line (`{"clip":"..."}`, built by `jq`). The plugin waits for a 250 ms debounce, then ignores the text unless, after trimming whitespace and punctuation, it is at most 48 characters and 3 words, made of letters of any script, spaces, apostrophes and hyphens. Digits, newlines, URLs, paths, identifiers such as `foo_bar` or `fooBar()`, and anything with symbols are skipped silently.
+- Only then does `qamus suggest --stdin` run, and the card shows only for a real word (an exact match or an inflection), not for a prefix.
+- The text goes to qamus on its standard input. It is never part of any command line or shell string (not in `qamus`'s arguments, not in the shell's), never logged and never written to disk.
+- The primary-selection key works the same way: the key only sends `{"selection":"primary"}`; the plugin runs a one-shot `wl-paste --primary --type text --watch bin/qamus-clip-read --always`, takes its first line (the offer as it is right now) and stops it. Same rules, same filter.
 
 ## OCR lookup
 
 For text you cannot copy (an image, a PDF, a video, a stubborn app): press `SUPER` + `ALT` + `Q`, drag a box around the word, and the same small card as the copy lookup appears just under the box (above it when there is no room below). `Esc` cancels the selection.
 
+- The key sends the fixed payload `{"ocr":"start"}`; the plugin runs `bin/qamus-ocr-lookup` itself, which prints one bounded JSON line (`{"text": "...", "region": {x, y, w, h}}`) on stdout. The recognised text is never a command argument. `{"ocr":"overlay"}` (`summon io.github.korex-f.qamus '{"ocr":"overlay"}'` by hand) opens the overlay with the recognised word instead of the card.
 - `bin/qamus-ocr-lookup` freezes the screen with `hyprpicker` when it is installed (as `omarchy capture text` does), asks `slurp` for the region, captures it with `grim` and reads it with `tesseract` (`--psm 7`, one line; a region with several lines falls back to `--psm 6`). Languages are `eng+fra` when both `tesseract-data-eng` and `tesseract-data-fra` are installed, else `eng`; set `QAMUS_OCR_LANGS` (for example `fra`) to force others.
-- The recognised text goes through the same strict filter as the copy lookup (at most 48 characters and 3 words, letters only), then `qamus suggest` and an offline lookup. When nothing passes you get a notification "No word recognised"; for text that is not a dictionary word, "Not found: X", with a "Did you mean" suggestion when qamus 0.1.5 has one.
+- The recognised text goes through the same strict filter as the copy lookup (at most 48 characters and 3 words, letters only), then `qamus suggest --stdin` and an offline lookup. When nothing passes you get a notification "No word recognised"; for text that is not a dictionary word, "Not found: X", with a "Did you mean" suggestion when qamus has one.
 - It is an explicit action, so it works whatever the copy lookup setting is. Like the copy card it records nothing in the history unless you act on it (click to open the entry, or the star).
-- `bin/qamus-ocr-lookup --overlay` opens the overlay with the recognised word instead of the card.
 - Small text reads poorly: select a little margin around the word and zoom the page in if recognition fails.
 
-Privacy: the screenshot is written to a private (mode 0600) temporary file under `$XDG_RUNTIME_DIR`, deleted as soon as tesseract has read it (and on any exit path), and never leaves the machine. The recognised text is cut at 512 bytes, stripped of control characters, handed to the shell only as a JSON string built by `jq`, and never logged or written to disk.
+Privacy: the screenshot is written to a private (mode 0600) temporary file under `$XDG_RUNTIME_DIR`, deleted as soon as tesseract has read it (and on any exit path), and never leaves the machine. The recognised text is cut at 512 bytes, stripped of control characters, handed to the plugin only as a JSON string built by `jq` on the script's stdout, and never logged or written to disk.
 
 ## History
 
@@ -185,7 +188,7 @@ Each entry is `{word, lang, at}`, newest first, one per (word, language), at mos
 
 `Ctrl+S` in the overlay saves the selected word (a suggestion, a recent word or the one being previewed); press it again to remove it. Saved words show a star in the list and the preview, and a short message in the footer ("Saved maison"). The copy-lookup card has a star in its corner that does the same without opening the overlay. The bar card shows "Vocabulary: N words" and an "Open" row (`xdg-open` on the file).
 
-What is saved comes from the `qamus <word> -l <lang> --offline --json` answer the preview shows (fetched on demand when the word was not previewed yet): the word, the first translation group ("nf — house, home m"), the language and the date. The example pair (`text — translation`) comes from one more offline call, `qamus <word> -l <lang> --to <other> --offline --json`, made only when you save: the first example of the first sense that has one, else the first of the more-examples list. If that call fails or has none, the word is saved without an example.
+What is saved comes from the `qamus lookup --stdin -l <lang> --offline --json` answer the preview shows (fetched on demand when the word was not previewed yet): the word, the first translation group ("nf — house, home m"), the language and the date. The example pair (`text — translation`) comes from one more offline call, `qamus lookup --stdin -l <lang> --to <other> --offline --json`, made only when you save: the first example of the first sense that has one, else the first of the more-examples list. If that call fails or has none, the word is saved without an example.
 
 The file is `$XDG_DATA_HOME/qamus/vocabulary.tsv` (default `~/.local/share/qamus/vocabulary.tsv`). It is user data, not state, so it lives under the data directory. It is an Anki text file (2.1.55 or newer), plain tab-separated text:
 
@@ -209,8 +212,9 @@ Rules:
 
 ## Network and privacy
 
-- The plugin always calls qamus with `suggest` or `--offline`, so it never reaches the network. qamus's online fallback (`qamus <word>` without `--offline`) is never used here.
-- The clipboard is only read for copy lookup, under the rules above, and is never logged or saved.
+- The plugin always calls qamus with `suggest` or `--offline`, so it never reaches the network. qamus's online fallback (`qamus lookup` without `--offline`) is never used here.
+- Text the plugin reads by itself (clipboard, primary selection, OCR) is only ever passed to qamus on its standard input, never in a command line. The only place a word reaches a command line is when you press `Enter` on a dictionary entry: the headword qamus returned is passed to the floating terminal that shows the full entry.
+- The clipboard is only read for copy lookup and the selection key, under the rules above, and is never logged or saved.
 - History is local only (see above) and can be switched off.
 - The vocabulary file is local only. It is written only when you save a word, never sent anywhere, and never created before your first save beyond its folder.
 - All text from qamus is treated as untrusted: output over 256 KB is ignored, lists and strings are capped, control characters are removed, and everything is shown as plain text.
@@ -236,7 +240,7 @@ Optional cleanup:
 bin/test
 ```
 
-runs the logic tests (`tests/tst_logic.qml`, with `qmltestrunner`, offscreen), the keybinding writer tests (`tests/test-keys`: `bin/qamus-keys` against scratch copies of `bindings.lua` with a stub `hyprctl`; your real config is never touched), checks that every UI string exists in both catalogs and that every `Text` is `Text.PlainText`, and runs `omarchy plugin validate`. The parsing, bounding, history and request-guard logic lives in `src/Logic.js`.
+runs the logic tests (`tests/tst_logic.qml`, with `qmltestrunner`, offscreen), the script tests (`tests/test-scripts`: `bin/qamus-clip-read` for every `CLIPBOARD_STATE` value and for oversized or control-character input, `bin/qamus-ocr-lookup` with stub `slurp`, `grim` and `tesseract`), the keybinding writer tests (`tests/test-keys`: `bin/qamus-keys` against scratch copies of `bindings.lua` with a stub `hyprctl` that can fail to reload, fail or garble `configerrors`, or make the restore impossible; your real config is never touched), checks that every UI string exists in both catalogs and that every `Text` is `Text.PlainText`, and runs `omarchy plugin validate`. The parsing, bounding, history and request-guard logic lives in `src/Logic.js`.
 
 To try a local qamus build, link it as `~/.local/bin/qamus` (the shell's `PATH` has `~/.local/bin` before `/usr/bin`) and remove the link afterwards. The `QAMUS_BIN` environment variable of the shell process also overrides the binary.
 

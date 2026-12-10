@@ -4,6 +4,7 @@
   "noMatch": "Aucun résultat",
   "loading": "Recherche…",
   "missing": "qamus n'est pas installé. Installez-le d'abord (voir https://github.com/korex-f/qamus).",
+  "oldVersion": "qamus 0.1.6 ou plus récent est requis (cette version est trop ancienne). Mettez qamus à jour.",
   "noPack": "Aucune donnée hors ligne. Lancez : qamus data install en-fr",
   "unreadable": "qamus a renvoyé une réponse que ce plugin ne comprend pas. Mettez qamus à jour.",
   "errorFallback": "qamus a échoué.",

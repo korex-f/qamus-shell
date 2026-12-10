@@ -1,32 +1,28 @@
 #!/bin/bash
-# OCR lookup: drag a box around a word anywhere on screen, recognise the text
-# and hand it to the qamus plugin, which shows its small card under the box.
+# OCR lookup: drag a box around a word anywhere on screen and recognise the
+# text. The plugin runs this script itself (the key only sends the fixed
+# payload {"ocr":"start"}), so nothing the screen shows ever travels as a
+# command argument.
 #
-#   qamus-ocr-lookup             card under the selected region
-#   qamus-ocr-lookup --overlay   open the overlay prefilled instead
+# Output: ONE bounded JSON line on stdout, {"text": "...", "region": {x,y,w,h}}
+# (text built by jq, at most 512 bytes, control characters removed), or nothing
+# when the selection is cancelled; a region with no
+# text still prints the line with "text":"" so the plugin can say "No word
+# recognised". Exit 0 on cancel, 1 on a missing tool or failure.
 #
 # Privacy: the screenshot goes to a private (mode 0600) temporary file under
 # $XDG_RUNTIME_DIR that is deleted on every exit path, never to the network.
-# The recognised text is passed to the shell only as a JSON string built by jq
-# and is never interpolated into a command or logged.
+# The recognised text is never logged.
 # Needs: slurp, grim, tesseract (+ language data), jq. hyprpicker is optional
 # (it freezes the screen while you select, so video does not move).
 
 set -u
 
-plugin=io.github.korex-f.qamus
-mode=card
-case "${1:-}" in
-  --overlay) mode=overlay ;;
-  "") ;;
-  *) echo "usage: qamus-ocr-lookup [--overlay]" >&2; exit 2 ;;
-esac
-
 notify() {
   omarchy-notification-send --transient -t 2500 qamus "$1" >/dev/null 2>&1 || true
 }
 
-for tool in slurp grim tesseract jq omarchy-shell; do
+for tool in slurp grim tesseract jq; do
   command -v "$tool" >/dev/null 2>&1 || { notify "qamus OCR needs $tool"; exit 1; }
 done
 
@@ -59,7 +55,7 @@ if command -v hyprpicker >/dev/null 2>&1; then
   sleep 0.1
 fi
 
-# "x,y wxh" in logical global coordinates; empty when cancelled.
+# "x y w h" in logical global coordinates; empty when cancelled.
 region=$(slurp -f '%x %y %w %h' 2>/dev/null) || exit 0
 [[ -n $region ]] || exit 0
 read -r x y w h <<<"$region"
@@ -83,11 +79,5 @@ rm -f -- "$image"
 text=${text%"${text##*[![:space:]]}"}
 text=${text#"${text%%[![:space:]]*}"}
 
-if [[ $mode == overlay ]]; then
-  payload=$(jq -nc --arg t "$text" '{selection: $t}') || exit 1
-  exec omarchy-shell shell toggle "$plugin" "$payload"
-fi
-
-payload=$(jq -nc --arg t "$text" --argjson x "$x" --argjson y "$y" --argjson w "$w" --argjson h "$h" \
-  '{ocr: $t, region: {x: $x, y: $y, w: $w, h: $h}}') || exit 1
-exec omarchy-shell shell summon "$plugin" "$payload"
+jq -cn --arg t "$text" --argjson x "$x" --argjson y "$y" --argjson w "$w" --argjson h "$h" \
+  '{text: $t, region: {x: $x, y: $y, w: $w, h: $h}}'

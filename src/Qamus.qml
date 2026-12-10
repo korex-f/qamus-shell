@@ -26,8 +26,9 @@ Item {
   property bool opened: false
   property string query: ""
 
-  // "unknown" | "ok" | "missing"
+  // "unknown" | "ok" | "missing" | "old" (older than qamus 0.1.6, which has --stdin)
   property string binState: "unknown"
+  readonly property bool binBlocked: binState === "missing" || binState === "old"
 
   // Suggestions: state "idle" | "loading" | "ok" | "empty" | "error"
   property string suggestState: "idle"
@@ -104,7 +105,7 @@ Item {
   readonly property int rowHeight: Math.max(Style.space(30), Style.font.title + Style.spacing.controlPaddingY * 2)
   readonly property int listRows: 8
   readonly property int messageRows: 3
-  readonly property bool showResults: (root.query !== "" || root.historyMode) && root.binState !== "missing" && root.suggestState !== "error" && root.suggestState !== "empty"
+  readonly property bool showResults: (root.query !== "" || root.historyMode) && !root.binBlocked && root.suggestState !== "error" && root.suggestState !== "empty"
   readonly property int bodyHeight: rowHeight * (keysMode ? 11 : showResults ? listRows : messageRows)
   property int cardHeight: Math.min(
     bodyHeight + headerHeight + footer.height + contentSpacing * 3 + 1 + card.contentTopInset + card.contentBottomInset,
@@ -122,6 +123,7 @@ Item {
     suspended: root.opened
     saved: root.vocabSaved
     onLooked: function(word, lang) { root.record(word, lang) }
+    onOverlayRequested: function(query) { root.openOverlay(query, "") }
     onShown: root.loadVocabulary()
     onSaveRequested: function(entry) { root.addVocabulary(entry) }
   }
@@ -139,9 +141,10 @@ Item {
       copyPopup.command(payload.popup)
       return
     }
-    // {"ocr": text, "region": {...}} shows the card under the region; the overlay stays closed.
+    // {"ocr": "start"|"overlay"}: the plugin runs the OCR script itself and shows the
+    // card under the region ("overlay": opens the overlay with the word instead).
     if (payload.ocr) {
-      copyPopup.ocrLookup(payload.ocr.text, payload.ocr.region)
+      copyPopup.startOcr(payload.ocr)
       return
     }
     // {"history": "clear"} forgets the recent words; the overlay stays closed.
@@ -150,14 +153,63 @@ Item {
       Quickshell.execDetached(["omarchy-notification-send", "--transient", "-t", "1500", "qamus", strings.t("history.cleared")])
       return
     }
+    // {"selection": "primary"}: the plugin reads the primary selection itself
+    // (content and privacy state from the same offer), then opens the overlay.
+    if (payload.selection) {
+      root.readPrimary()
+      return
+    }
+    root.openOverlay(payload.query, payload.keys)
+  }
+
+  // ------------------------------------------------------------ selection key
+
+  property bool primaryActive: false
+
+  function readPrimary() {
+    if (root.primaryActive) return
+    root.primaryActive = true
+    primaryTimer.restart()
+    primaryProc.running = true
+  }
+
+  // A line of bin/qamus-clip-read --always, or "" on timeout: the highlighted
+  // text becomes the query only if it passes the copy-lookup filter.
+  function primaryDone(line) {
+    if (!root.primaryActive) return
+    root.primaryActive = false
+    primaryTimer.stop()
+    primaryProc.running = false
+    root.openOverlay(Logic.copyCandidate(Logic.parseClipLine(line)), "")
+  }
+
+  // One-shot watch: the first event fires at once for the current offer, with
+  // its content on stdin and CLIPBOARD_STATE for that same offer.
+  Process {
+    id: primaryProc
+    command: ["setpriv", "--pdeathsig", "TERM", "wl-paste", "--primary", "--type", "text",
+      "--watch", "bash", copyPopup.clipScript, "--always"]
+    stdout: SplitParser {
+      onRead: function(data) { root.primaryDone(data) }
+    }
+    onExited: root.primaryDone("")
+  }
+
+  Timer {
+    id: primaryTimer
+    interval: 1500
+    onTriggered: root.primaryDone("")
+  }
+
+  function openOverlay(query, keys) {
     root.opened = true
     root.keysMode = false
     root.keysCapture = false
     root.toast = ""
     root.checkBinary()
     root.loadVocabulary()
-    input.text = payload.query
-    root.query = payload.query
+    input.text = query
+    root.query = query
     root.resetResults()
     if (root.query) root.runSuggest()
     else root.openHistory()
@@ -165,8 +217,8 @@ Item {
       input.forceActiveFocus()
       input.selectAll()
     })
-    if (payload.keys) root.openKeys()
-    else if (copyPopup.entry.keysPrompted !== true && root.keysScript && !payload.query)
+    if (keys) root.openKeys()
+    else if (copyPopup.entry.keysPrompted !== true && root.keysScript && !query)
       root.spawn("keysAuto", 0, ["bash", root.keysScript, "status"])
   }
 
@@ -354,28 +406,30 @@ Item {
   }
 
   function runSuggest() {
-    if (root.binState === "missing" || !Logic.canLookup(root.query)) return
+    if (root.binBlocked || !Logic.canLookup(root.query)) return
     var id = suggestTracker.begin()
     root.killProc(root.suggestProc)
     root.suggestState = "loading"
-    root.suggestProc = root.spawn("suggest", id, [root.bin, "suggest", root.query, "--limit", "8", "--json"])
+    root.suggestProc = root.spawn("suggest", id, [root.bin, "suggest", "--stdin", "--limit", "8", "--json"], root.query)
   }
 
   function runPreview() {
     var item = root.selected
-    if (!item || root.binState === "missing") return
+    if (!item || root.binBlocked) return
     var id = previewTracker.begin()
     root.killProc(root.previewProc)
     root.previewState = "loading"
-    root.previewProc = root.spawn("preview", id, [root.bin, item.word, "-l", item.lang, "--offline", "--json"])
+    root.previewProc = root.spawn("preview", id, [root.bin, "lookup", "--stdin", "-l", item.lang, "--offline", "--json"], item.word)
   }
 
   function checkBinary() {
-    root.spawn("check", 0, ["sh", "-c", 'command -v -- "$1" >/dev/null 2>&1', "sh", root.bin])
+    // Once per open: found, and new enough for --stdin (qamus 0.1.6).
+    root.spawn("check", 0, ["sh", "-c", 'exec "$1" --version 2>/dev/null', "sh", root.bin])
   }
 
-  function spawn(kind, id, argv) {
-    var proc = procComponent.createObject(root, { kind: kind, reqId: id, command: argv })
+  // stdin: text written to the process's stdin (then closed), never put in argv.
+  function spawn(kind, id, argv, stdin) {
+    var proc = procComponent.createObject(root, { kind: kind, reqId: id, command: argv, stdinText: stdin || "" })
     proc.running = true
     return proc
   }
@@ -419,8 +473,8 @@ Item {
       return
     }
     if (kind === "check") {
-      root.binState = code === 0 ? "ok" : "missing"
-      if (code === 0 && root.opened && root.query && root.suggestState === "idle") root.runSuggest()
+      root.binState = Logic.binaryState(output, code)
+      if (root.binState === "ok" && root.opened && root.query && root.suggestState === "idle") root.runSuggest()
       return
     }
     if (kind === "vocab") {
@@ -476,7 +530,7 @@ Item {
   }
 
   function showHistory() {
-    if (!root.historyEnabled || !root.opened || root.binState === "missing") return
+    if (!root.historyEnabled || !root.opened || root.binBlocked) return
     if (root.history.length === 0) return
     root.suggestions = Logic.historySuggestions(root.history)
     root.suggestState = "ok"
@@ -651,7 +705,7 @@ Item {
   // A failed or empty fetch saves the note without an example.
   function addVocabulary(entry) {
     if (!entry) return
-    if (root.vocabSaved[Logic.vocabKey(entry.word, entry.lang)] === true || root.binState === "missing") {
+    if (root.vocabSaved[Logic.vocabKey(entry.word, entry.lang)] === true || root.binBlocked) {
       root.toggleVocabulary(entry.word, entry.lang, entry)
       return
     }
@@ -659,7 +713,7 @@ Item {
     var ctx = root.exampleCtx
     ctx[id] = entry
     root.exampleCtx = ctx
-    root.spawn("example", id, [root.bin, entry.word, "-l", entry.lang, "--to", entry.target, "--offline", "--json"])
+    root.spawn("example", id, [root.bin, "lookup", "--stdin", "-l", entry.lang, "--to", entry.target, "--offline", "--json"], entry.word)
   }
 
   // Inline in the overlay, a short notification for the card.
@@ -683,10 +737,10 @@ Item {
       else root.toast = strings.t("vocab.unavailable")
       return
     }
-    if (root.binState === "missing") return
+    if (root.binBlocked) return
     var id = vocabTracker.begin()
     root.vocabFetch = { word: item.word, lang: item.lang }
-    root.spawn("vocab", id, [root.bin, item.word, "-l", item.lang, "--offline", "--json"])
+    root.spawn("vocab", id, [root.bin, "lookup", "--stdin", "-l", item.lang, "--offline", "--json"], item.word)
   }
 
   Process {
@@ -751,7 +805,8 @@ Item {
   }
 
   readonly property string statusText: {
-    if (root.binState === "missing") return strings.t("missing")
+    if (root.binState === "old") return strings.t("oldVersion")
+    if (root.binBlocked) return strings.t("missing")
     if (!root.query && !root.historyMode) return strings.t("hint")
     if (root.suggestState === "error") return root.errorText(root.suggestError)
     if (root.suggestState === "empty") return strings.t("noMatch")
@@ -787,6 +842,14 @@ Item {
       property string output: ""
       property bool exited: false
       property bool collected: false
+      property string stdinText: ""
+      stdinEnabled: stdinText !== ""
+      onStarted: {
+        if (proc.stdinText !== "") {
+          proc.write(proc.stdinText + "\n")
+          proc.stdinEnabled = false   // closes stdin: qamus reads the first line
+        }
+      }
 
       stdout: StdioCollector {
         waitForEnd: true
