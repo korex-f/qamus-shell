@@ -11,6 +11,7 @@ A dictionary overlay for the [Omarchy](https://omarchy.org/) shell, built on [qa
 - `Enter` opens the full entry in a floating terminal.
 - Copy a word in any app and a small card appears under the pointer.
 - A "Recent" list of the words you looked up, shown when the query is empty.
+- Listen to a word's pronunciation (`Ctrl+L`, or the ♪ button on the preview and the copy-lookup card) when qamus has a recording.
 - Save words to a vocabulary file you can import into Anki (`Ctrl+S`, or the star on the copy-lookup card).
 - Pick your own keybindings in a prompt (written to `bindings.lua` only when you press Save).
 - Misspelled words get a "Did you mean" list.
@@ -27,6 +28,7 @@ The plugin has no dictionary logic of its own. It runs `qamus suggest --stdin` a
 | the en-fr data pack: `qamus data install en-fr` | offline entries |
 | `wl-clipboard` 2.3.0 or newer (`wl-copy`, `wl-paste`) | copy a translation, copy lookup, selection key (2.3.0 sets `CLIPBOARD_STATE` for the privacy check) |
 | `jq` | the clipboard reader, the OCR script and the key writer |
+| `qamus` 0.1.8 or newer and an audio player (`pw-play` is on a stock Omarchy; `paplay`, `mpv` or `ffplay` also work) | optional: playing pronunciations. The play control only appears when qamus's answer lists a recording. Recordings are downloaded from Wikimedia Commons on first play and cached by qamus; each file's licence is on its Commons page |
 | `tesseract` with `tesseract-data-eng` (add `tesseract-data-fra` for French text), `slurp`, `grim` | the OCR key (already on a stock Omarchy except possibly the French data: install the `tesseract-data-fra` package with your package manager) |
 | Omarchy 4.6 or newer | the shell |
 
@@ -100,6 +102,7 @@ Inside the overlay:
 | `Down` / `Tab`, `Up` / `Shift+Tab` (also `Ctrl+N` / `Ctrl+P`) | move the selection |
 | `Enter` | open the full entry in a floating terminal and close |
 | `Ctrl+C` or `Ctrl+Y` | copy the first translation with `wl-copy`, then close |
+| `Ctrl+L` | listen: play the selected word's pronunciation (only when the preview shows a ♪ next to the headword; one playback at a time, "No recording" or the first line of qamus's error in the footer otherwise). `Ctrl+P` is already "up" and `Ctrl+Space` is commonly the input-method switch, so `L` ("listen") is used |
 | `Ctrl+S` | save the selected word to the vocabulary; again on a saved word (marked with a star) removes it |
 | `Ctrl+Delete` | forget the selected recent word (empty query only) |
 | `Ctrl+Shift+Delete` | clear the whole history (empty query only) |
@@ -129,7 +132,7 @@ The icon is dimmed while copy lookup is off, and its tooltip says so. The switch
 
 Copy a word in any app (double-click it first, then `Ctrl+C` or Omarchy's `SUPER` + `C`; a terminal that copies on select needs nothing more) and a small card appears just below the mouse pointer: headword, IPA, the first translations and, when it adds something, one short definition. It is looked up offline.
 
-- The card does not take keyboard focus, so your app keeps it. It goes away after about 6 seconds, when the pointer moves away, on the next copy, or on click. Clicking it opens the overlay with the word filled in. The star in its corner saves the word to the vocabulary (and removes it again) without opening anything.
+- The card does not take keyboard focus, so your app keeps it. It goes away after about 6 seconds, when the pointer moves away, on the next copy, or on click. Clicking it opens the overlay with the word filled in. The star in its corner saves the word to the vocabulary (and removes it again) without opening anything. When the word has a recording, a ♪ button next to the star plays it (it does not open the overlay; a failure shows a short notification).
 - Wayland does not tell the shell where a word is, so the card goes at the pointer.
 - It is on by default. Turn it off with `"copyLookup": false` in this plugin's entry of `~/.config/omarchy/shell.json`, or toggle it from a keybinding (this also shows a short notification):
 
@@ -212,7 +215,8 @@ Rules:
 
 ## Network and privacy
 
-- The plugin always calls qamus with `suggest` or `--offline`, so it never reaches the network. qamus's online fallback (`qamus lookup` without `--offline`) is never used here.
+- The plugin always calls qamus with `suggest` or `--offline`, so those never reach the network. qamus's online fallback (`qamus lookup` without `--offline`) is never used here.
+- Playing a pronunciation (`Ctrl+L` or the ♪ button) runs `qamus lookup --stdin -l <lang> --say`, which contacts `upload.wikimedia.org` the first time a recording is played (it is then cached in `~/.cache/qamus/audio`). It happens only when you press play, never in the background. The process is stopped after 20 seconds.
 - Text the plugin reads by itself (clipboard, primary selection, OCR) is only ever passed to qamus on its standard input, never in a command line. The only place a word reaches a command line is when you press `Enter` on a dictionary entry: the headword qamus returned is passed to the floating terminal that shows the full entry.
 - The clipboard is only read for copy lookup and the selection key, under the rules above, and is never logged or saved.
 - History is local only (see above) and can be switched off.
