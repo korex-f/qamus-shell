@@ -140,6 +140,9 @@ expect_eq "ocr zero width prints nothing" "$out" ""
 out=$(STUB_REGION='a b c d' ocr_run; echo "rc=$?")
 expect_eq "ocr garbage region fails" "$out" "rc=1"
 
+# Text read from the clipboard or the screen never goes into an argument list.
+expect_eq "no text in jq arguments" "$(grep -nE -- '--arg[[:space:]]|--args|jq[^|]*\$text' "$root/bin/qamus-clip-read" "$root/bin/qamus-ocr-lookup" | grep -v '^[^:]*:[0-9]*:[[:space:]]*#' || true)" ""
+
 if ((fails > 0)); then
   echo "$fails of $checks script checks failed" >&2
   exit 1

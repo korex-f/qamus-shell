@@ -84,5 +84,7 @@ rm -f -- "$image"
 text=${text%"${text##*[![:space:]]}"}
 text=${text#"${text%%[![:space:]]*}"}
 
-jq -cn --arg t "$text" --argjson x "$x" --argjson y "$y" --argjson w "$w" --argjson h "$h" \
-  '{text: $t, region: {x: $x, y: $y, w: $w, h: $h}}'
+# The recognised text reaches jq on stdin (printf is a shell builtin), never in
+# an argument list; only the four region numbers are arguments.
+printf '%s' "$text" | jq -cRs --argjson x "$x" --argjson y "$y" --argjson w "$w" --argjson h "$h" \
+  '{text: ., region: {x: $x, y: $y, w: $w, h: $h}}'

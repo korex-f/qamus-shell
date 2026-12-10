@@ -32,4 +32,6 @@ text=$(head -c 256 | tr '\n\t' '  ' | tr -d '\000-\010\013-\037\177') || skip
 text=${text%"${text##*[![:space:]]}"}
 text=${text#"${text%%[![:space:]]*}"}
 [[ -n $text ]] || skip
-jq -cn --arg t "$text" '{clip: $t}' 2>/dev/null || skip
+# The text reaches jq on stdin (printf is a shell builtin), never in an
+# argument list that other local processes could read.
+printf '%s' "$text" | jq -cRs '{clip: .}' 2>/dev/null || skip
