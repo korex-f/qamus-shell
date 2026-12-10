@@ -18,6 +18,11 @@
 
 set -u
 
+# The shell starts this script with a stdin pipe that never closes, and slurp
+# reads predefined boxes from stdin when it is not a terminal: it would wait
+# forever without ever showing the selection. Nothing here reads stdin.
+exec </dev/null
+
 notify() {
   omarchy-notification-send --transient -t 2500 qamus "$1" >/dev/null 2>&1 || true
 }
