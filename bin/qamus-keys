@@ -1,0 +1,370 @@
+#!/bin/bash
+# Keybinding writer for the qamus overlay plugin. It owns one marked block of
+# ~/.config/hypr/bindings.lua and nothing else:
+#
+#   -- qamus: begin
+#   o.bind(...)            (up to four lines, built here from fixed templates)
+#   -- qamus: end
+#
+#   qamus-keys status                       JSON: block present, combos, older unmarked lines
+#   qamus-keys write <file|->               write the block from {"binds": {action: "COMBO"|null}}
+#   qamus-keys write --json '<json>'        the same, JSON as one argument
+#   qamus-keys remove                       delete the block
+#
+# Safety: argv only, no eval, no sudo, no network. The caller never supplies
+# command text: it picks a combo per action id, and both are validated against
+# a fixed grammar and a fixed list. The file is edited through a temporary file
+# in the same directory and renamed, a backup is kept first (newest 3), and
+# when Hyprland reports a config error after the reload the backup is restored.
+# Every result is one line of JSON on stdout (exit 0 ok, 1 failed, 2 bad input);
+# the human-readable error also goes to stderr, bounded.
+
+set -euo pipefail
+shopt -s extglob
+
+# fd 3 is the real stdout, so a failure inside $( ) still reports its JSON.
+exec 3>&1
+
+plugin=io.github.korex-f.qamus
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+actions=(open ocr selection copyToggle)
+begin_marker='-- qamus: begin'
+end_marker='-- qamus: end'
+keep_backups=3
+max_input=4096
+
+die() {
+  local code=$1 msg
+  shift
+  msg=$(printf '%s' "$*" | head -c 2000 | tr -d '\000-\010\013-\037')
+  printf '%s\n' "$msg" >&2
+  jq -cn --arg e "$msg" '{ok: false, error: $e}' >&3
+  exit "$code"
+}
+
+command -v jq >/dev/null 2>&1 || { echo "qamus-keys needs jq" >&2; exit 1; }
+
+# ---------------------------------------------------------------- templates
+
+description_of() {
+  case $1 in
+    open) printf '%s' 'Dictionary (qamus)' ;;
+    ocr) printf '%s' 'Dictionary: look up text on screen (OCR)' ;;
+    selection) printf '%s' 'Dictionary: look up selection' ;;
+    copyToggle) printf '%s' 'Dictionary: copy lookup on/off' ;;
+  esac
+}
+
+action_of_description() {
+  local a
+  for a in "${actions[@]}"; do
+    if [[ $(description_of "$a") == "$1" ]]; then
+      printf '%s' "$a"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Lua expression for a script of this plugin: HOME-relative when the plugin is
+# installed under HOME (so the file survives a changed HOME layout), else absolute.
+script_expr() {
+  local path=$here/bin/$1
+  [[ $path =~ ^/[A-Za-z0-9._/@+-]+$ ]] || die 1 "The plugin path has characters this tool will not write into Lua: $path"
+  if [[ -n ${HOME:-} && $path == "$HOME"/* && $HOME =~ ^/[A-Za-z0-9._/@+-]+$ ]]; then
+    printf 'os.getenv("HOME") .. "%s"' "${path#"$HOME"}"
+  else
+    printf '"%s"' "$path"
+  fi
+}
+
+command_expr() {
+  local summon='"omarchy-shell shell summon @ID@ '\''{\"popup\":\"toggle\"}'\''"'
+  case $1 in
+    open) printf '"omarchy-shell shell toggle %s"' "$plugin" ;;
+    selection) script_expr qamus-lookup-selection ;;
+    ocr) script_expr qamus-ocr-lookup ;;
+    copyToggle) printf '%s' "${summon//@ID@/$plugin}" ;;
+  esac
+}
+
+# ------------------------------------------------------------------- combos
+
+# Canonical form (SUPER, SHIFT, CTRL, ALT order) on stdout, or return 1.
+canonical_combo() {
+  local combo=$1 rest mod key
+  local -A seen=()
+  [[ $combo =~ ^((SUPER|SHIFT|CTRL|ALT)\ \+\ )+[A-Z0-9_]{1,24}$ ]] || return 1
+  rest=$combo
+  while [[ $rest == *" + "* ]]; do
+    mod=${rest%% + *}
+    rest=${rest#* + }
+    [[ -z ${seen[$mod]:-} ]] || return 1
+    seen[$mod]=1
+  done
+  key=$rest
+  case $key in SUPER | SHIFT | CTRL | ALT) return 1 ;; esac
+  [[ -n ${seen[SUPER]:-}${seen[CTRL]:-}${seen[ALT]:-} ]] || return 1
+  local out=""
+  for mod in SUPER SHIFT CTRL ALT; do
+    [[ -z ${seen[$mod]:-} ]] || out+="$mod + "
+  done
+  printf '%s%s' "$out" "$key"
+}
+
+# ------------------------------------------------------------------- target
+
+config_home=${XDG_CONFIG_HOME:-}
+[[ $config_home == /* ]] || config_home=${HOME:-}/.config
+target=$config_home/hypr/bindings.lua
+
+resolve_target() {
+  [[ -e $target ]] || die 1 "No bindings file at $target"
+  resolved=$(readlink -f -- "$target")
+  [[ -f $resolved && -r $resolved ]] || die 1 "$target is not a readable file"
+  dir=$(dirname -- "$resolved")
+  name=$(basename -- "$resolved")
+}
+
+# Counts of marker lines: 0/0 (no block), 1/1 in order (block), else refuse.
+check_markers() {
+  local b e
+  b=$(grep -n -- '^-- qamus: begin' "$resolved" | cut -d: -f1 || true)
+  e=$(grep -n -- '^-- qamus: end[[:space:]]*$' "$resolved" | cut -d: -f1 || true)
+  if [[ -z $b && -z $e ]]; then
+    has_block=0
+    return
+  fi
+  if [[ $b != +([0-9]) || $e != +([0-9]) ]] || ((b > e)); then
+    die 1 "bindings.lua has several or unbalanced '-- qamus: begin' / '-- qamus: end' lines. Fix them by hand first."
+  fi
+  has_block=1
+}
+
+# --------------------------------------------------------------------- read
+
+cmd_status() {
+  resolve_target_quiet
+  if [[ -z ${resolved:-} ]]; then
+    jq -cn --arg path "$target" '{ok: true, exists: false, path: $path, block: false, binds: {}, legacy: []}'
+    return
+  fi
+  check_markers
+  local binds='{}' legacy='[]' line combo desc id n canon
+  if ((has_block)); then
+    while IFS=$'\t' read -r combo desc; do
+      id=$(action_of_description "$desc") || continue
+      canon=$(canonical_combo "$combo") || continue
+      binds=$(jq -c --arg id "$id" --arg c "$canon" '. + {($id): $c}' <<<"$binds")
+    done < <(awk '
+      /^-- qamus: begin/ { inb = 1; next }
+      /^-- qamus: end[ \t]*$/ { inb = 0; next }
+      inb && /^[ \t]*o\.bind\(/ { n = split($0, a, "\""); if (n >= 4) print a[2] "\t" a[4] }
+    ' "$resolved")
+  fi
+  # Unmarked lines that bind qamus keys by hand (outside the block).
+  while read -r n; do
+    legacy=$(jq -c --argjson n "$n" '. + [$n]' <<<"$legacy")
+  done < <(awk -v id="$plugin" '
+    /^-- qamus: begin/ { inb = 1; next }
+    /^-- qamus: end[ \t]*$/ { inb = 0; next }
+    inb || /^[ \t]*--/ { next }
+    index($0, id) && (/o\.r?bind\(/ || /hypr\/qamus\.lua/) { print NR }
+  ' "$resolved")
+  local block=false
+  ((has_block)) && block=true
+  jq -cn --arg path "$resolved" --argjson block "$block" \
+    --argjson binds "$binds" --argjson legacy "$legacy" \
+    '{ok: true, exists: true, path: $path, block: $block, binds: $binds, legacy: $legacy}'
+}
+
+resolve_target_quiet() {
+  resolved=""
+  [[ -e $target ]] || return 0
+  resolve_target
+}
+
+# -------------------------------------------------------------------- write
+
+read_input() {
+  local raw=""
+  case ${1:-} in
+    --json) raw=${2-} ;;
+    -) raw=$(head -c $((max_input + 1))) ;;
+    "") die 2 "usage: qamus-keys write <file|-|--json STRING>" ;;
+    *)
+      [[ -f $1 && -r $1 ]] || die 2 "Cannot read input file $1"
+      raw=$(head -c $((max_input + 1)) -- "$1")
+      ;;
+  esac
+  ((${#raw} <= max_input)) || die 2 "Input is too large"
+  printf '%s' "$raw"
+}
+
+# stdout: one "id<TAB>CANONICAL COMBO" line per bound action, in action order.
+validate_input() {
+  local raw=$1 rows id combo canon a
+  local -A chosen=() used=()
+  rows=$(jq -r '
+    if type == "object" and (.binds | type) == "object"
+       and all(.binds[]; . == null or type == "string")
+    then .binds | to_entries[] | [.key, (.value // "")] | @tsv
+    else error("expected {\"binds\": {action: combo-or-null}}") end' <<<"$raw" 2>/dev/null) \
+    || die 2 'Input must be JSON like {"binds": {"open": "SUPER + CTRL + Q", "ocr": null}}'
+  while IFS=$'\t' read -r id combo; do
+    [[ -n $id ]] || continue
+    case " ${actions[*]} " in *" $id "*) ;; *) die 2 "Unknown action: ${id:0:40}" ;; esac
+    [[ -z ${chosen[$id]:-} ]] || die 2 "Action given twice: $id"
+    if [[ -z $combo ]]; then
+      chosen[$id]=""
+      continue
+    fi
+    canon=$(canonical_combo "$combo") \
+      || die 2 "Not a valid key combination for $id: ${combo:0:60}. Use modifiers (SUPER, SHIFT, CTRL, ALT; at least one of SUPER, CTRL or ALT) and a key such as Q, F1 or SLASH."
+    [[ -z ${used[$canon]:-} ]] || die 2 "$canon is used by both ${used[$canon]} and $id"
+    used[$canon]=$id
+    chosen[$id]=$canon
+  done <<<"$rows"
+  for a in "${actions[@]}"; do
+    [[ -z ${chosen[$a]:-} ]] || printf '%s\t%s\n' "$a" "${chosen[$a]}"
+  done
+}
+
+build_block() { # stdin: validated rows; stdout: the block
+  local id combo
+  printf '%s\n' "$begin_marker"
+  printf '%s\n' '-- Managed by the qamus plugin (Keys view in the overlay, or bin/qamus-keys). Save rewrites this block; the rest of the file is never touched.'
+  while IFS=$'\t' read -r id combo; do
+    [[ -n $id ]] || continue
+    printf 'o.bind("%s", "%s", %s)\n' "$combo" "$(description_of "$id")" "$(command_expr "$id")"
+  done
+  printf '%s\n' "$end_marker"
+}
+
+tmp_files=()
+cleanup() {
+  local f
+  for f in "${tmp_files[@]}"; do
+    rm -f -- "$f"
+  done
+}
+trap cleanup EXIT
+
+errors_now() {
+  { hyprctl configerrors 2>&1 || true; } | head -c 2000 | tr -d '\000-\010\013-\037'
+}
+
+trim() {
+  local s=$1
+  s=${s#"${s%%[![:space:]]*}"}
+  s=${s%"${s##*[![:space:]]}"}
+  printf '%s' "$s"
+}
+
+make_backup() {
+  local epoch n=0
+  epoch=$(date +%s)
+  backup=$dir/$name.qamus-bak.$epoch
+  while [[ -e $backup ]]; do
+    n=$((n + 1))
+    backup=$dir/$name.qamus-bak.$epoch-$n
+  done
+  cp -p -- "$resolved" "$backup"
+}
+
+prune_backups() {
+  local -a all=()
+  local i
+  shopt -s nullglob
+  mapfile -d '' -t all < <(printf '%s\0' "$dir/$name".qamus-bak.* | sort -z)
+  shopt -u nullglob
+  for ((i = 0; i < ${#all[@]} - keep_backups; i++)); do
+    rm -f -- "${all[i]}"
+  done
+}
+
+install_file() { # $1 = source (temp file in $dir) replaces $resolved atomically
+  chmod --reference="$resolved" -- "$1" 2>/dev/null || chmod 644 -- "$1"
+  mv -f -- "$1" "$resolved"
+}
+
+# $1 = new content file (temp, same directory). Backs up, installs, reloads,
+# validates and rolls back on errors.
+apply() {
+  local newfile=$1 before after reloaded=false restore
+  have_hyprctl=0
+  command -v hyprctl >/dev/null 2>&1 && have_hyprctl=1
+  before=""
+  ((have_hyprctl)) && before=$(trim "$(errors_now)")
+  make_backup
+  install_file "$newfile"
+  if ((have_hyprctl)) && hyprctl reload >/dev/null 2>&1; then
+    reloaded=true
+    after=$(trim "$(errors_now)")
+    if [[ -n $after && $after != "$before" ]]; then
+      restore=$(mktemp "$dir/.$name.qamus.XXXXXX")
+      tmp_files+=("$restore")
+      cp -- "$backup" "$restore"
+      install_file "$restore"
+      hyprctl reload >/dev/null 2>&1 || true
+      die 1 "Hyprland reported a config error, so your bindings.lua was restored from the backup: $after"
+    fi
+  fi
+  prune_backups
+  jq -cn --argjson reloaded "$reloaded" --arg backup "$backup" '{ok: true, changed: true, reloaded: $reloaded, backup: $backup}'
+}
+
+new_temp() {
+  newtmp=$(mktemp "$dir/.$name.qamus.XXXXXX")
+  tmp_files+=("$newtmp")
+}
+
+cmd_write() {
+  local raw rows blockfile
+  shift
+  script_expr qamus-ocr-lookup >/dev/null
+  raw=$(read_input "$@")
+  rows=$(validate_input "$raw")
+  resolve_target
+  check_markers
+  blockfile=$(mktemp "$dir/.$name.qamus.block.XXXXXX")
+  tmp_files+=("$blockfile")
+  build_block <<<"$rows" >"$blockfile"
+  new_temp
+  awk -v bf="$blockfile" '
+    function emit(   l) { while ((getline l < bf) > 0) print l; close(bf) }
+    /^-- qamus: begin/ && !done && !inb { inb = 1; emit(); next }
+    inb { if ($0 ~ /^-- qamus: end[ \t]*$/) { inb = 0; done = 1 } next }
+    { print; last = $0 }
+    END {
+      if (!done) {
+        if (NR > 0 && last !~ /^[ \t]*$/) print ""
+        emit()
+      }
+    }
+  ' "$resolved" >"$newtmp"
+  apply "$newtmp"
+}
+
+cmd_remove() {
+  resolve_target
+  check_markers
+  if ((!has_block)); then
+    jq -cn '{ok: true, changed: false}'
+    return
+  fi
+  new_temp
+  awk '
+    /^-- qamus: begin/ && !done && !inb { inb = 1; next }
+    inb { if ($0 ~ /^-- qamus: end[ \t]*$/) { inb = 0; done = 1 } next }
+    { print }
+  ' "$resolved" >"$newtmp"
+  apply "$newtmp"
+}
+
+case ${1:-} in
+  status) cmd_status ;;
+  write) cmd_write "$@" ;;
+  remove) cmd_remove ;;
+  *) die 2 "usage: qamus-keys status | write <file|-|--json STRING> | remove" ;;
+esac

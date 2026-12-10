@@ -12,6 +12,7 @@ A dictionary overlay for the [Omarchy](https://omarchy.org/) shell, built on [qa
 - Copy a word in any app and a small card appears under the pointer.
 - A "Recent" list of the words you looked up, shown when the query is empty.
 - Save words to a vocabulary file you can import into Anki (`Ctrl+S`, or the star on the copy-lookup card).
+- Pick your own keybindings in a prompt (written to `bindings.lua` only when you press Save).
 - Misspelled words get a "Did you mean" list (qamus 0.1.5 or newer).
 - An optional bar widget: click for the overlay, right click for the switches and recent words.
 - Follows the Omarchy theme and language (English and French).
@@ -41,7 +42,32 @@ Open it once to try: `omarchy-shell shell toggle io.github.korex-f.qamus`.
 
 ## Keybindings
 
-Add this block at the end of `~/.config/hypr/bindings.lua`:
+### Setup step (recommended)
+
+The first time you open the overlay, a **Keyboard shortcuts** view asks which keys to use. You can also open it any time with `Ctrl+K` in the overlay, from the bar widget's right-click card ("Keyboard shortcuts…"), or with `omarchy-shell shell summon io.github.korex-f.qamus '{"keys":"setup"}'`.
+
+| Action | Default keys |
+|---|---|
+| Open the dictionary | `SUPER` + `CTRL` + `Q` |
+| Look up text on screen (OCR) | `SUPER` + `ALT` + `Q` |
+| Look up highlighted text (primary selection) | `SUPER` + `SHIFT` + `CTRL` + `Q` |
+| Copy lookup on or off | `SUPER` + `CTRL` + `ALT` + `Q` |
+
+In the view: `Up`/`Down` move, `Enter` (or a click) on a row then "Press the keys…" captures the next combination (it needs `SUPER`, `CTRL` or `ALT`; `Esc` cancels, `Backspace` unbinds), `R` restores a row's default. Keys that `hyprctl binds -j` shows as used by something else, and two rows with the same keys, are marked and block **Save** until you pick another key. **Not now** closes the view and it is not shown again by itself. **Remove keys** appears when keys are already written. A key that Hyprland already binds is never delivered to the overlay, so to re-pick one of qamus's own current keys use `R` or type a different one first.
+
+What it writes, and when:
+
+- Only when you press **Save** (or **Remove keys**). Nothing is written when you open the view, skip it, or close it.
+- Only one marked block of `~/.config/hypr/bindings.lua` (or `$XDG_CONFIG_HOME/hypr/bindings.lua`), between `-- qamus: begin` and `-- qamus: end`; the block is replaced if it exists, else appended. No other line is touched. A symlinked `bindings.lua` is followed and edited in place.
+- The lines come from fixed templates in `bin/qamus-keys` (`o.bind("COMBO", "Dictionary ...", command)`); the commands cannot be changed from the view. The scripts are referenced as `os.getenv("HOME") .. "/.config/omarchy/plugins/io.github.korex-f.qamus/bin/..."` (an absolute path if the plugin lives outside your home).
+- Before writing, a backup `bindings.lua.qamus-bak.<epoch>` is made next to the file (the newest 3 are kept). The write goes through a temporary file and a rename, then `hyprctl reload` and `hyprctl configerrors` run; if Hyprland reports a new error the backup is restored, Hyprland is reloaded again and the view shows the error.
+- If `bindings.lua` has older, unmarked qamus lines (the manual method below), the view warns about them and does not delete them. Remove them by hand, or the keys are bound twice.
+
+The writer is a plain script you can run yourself: `bin/qamus-keys status`, `bin/qamus-keys write --json '{"binds":{"open":"SUPER + CTRL + Q","ocr":null}}'`, `bin/qamus-keys remove`. It needs `jq`, needs no elevated privileges, uses no network, and runs nothing but `hyprctl`.
+
+### Manual method
+
+`hypr/qamus.lua` holds the same four `o.bind` lines for people who prefer to manage keys by hand. Add this block at the end of `~/.config/hypr/bindings.lua` (use either this or the setup step, not both, since both use the `-- qamus: begin` markers):
 
 ```lua
 -- qamus: begin
@@ -56,13 +82,14 @@ end
 -- qamus: end
 ```
 
+Or copy the `o.bind` lines from `hypr/qamus.lua` and change the keys. Check that keys are free with `omarchy menu keybindings --print`. What the keys do:
+
 | Keys | Action |
 |---|---|
 | `SUPER` + `CTRL` + `Q` | toggle the dictionary |
 | `SUPER` + `ALT` + `Q` | OCR lookup: drag a box around text anywhere on screen and a card appears under it (see below) |
 | `SUPER` + `SHIFT` + `CTRL` + `Q` | open it with the highlighted text (primary selection) as the query, only when it looks like a word or short phrase (same filter as the copy lookup) and no password manager marked it; otherwise it opens empty |
-
-Check that they are free on your setup with `omarchy menu keybindings --print`. To use other keys, copy the `o.bind` lines from `hypr/qamus.lua` into `bindings.lua`.
+| `SUPER` + `CTRL` + `ALT` + `Q` | copy lookup on or off |
 
 Inside the overlay:
 
@@ -75,6 +102,7 @@ Inside the overlay:
 | `Ctrl+S` | save the selected word to the vocabulary; again on a saved word (marked with a star) removes it |
 | `Ctrl+Delete` | forget the selected recent word (empty query only) |
 | `Ctrl+Shift+Delete` | clear the whole history (empty query only) |
+| `Ctrl+K` | the Keyboard shortcuts view |
 | `Esc`, click outside | close |
 
 A query that starts with `-` is not looked up.
@@ -193,7 +221,7 @@ Rules:
 omarchy plugin remove io.github.korex-f.qamus
 ```
 
-Then delete the block between `-- qamus: begin` and `-- qamus: end` from `~/.config/hypr/bindings.lua`, and the copy-lookup toggle keybinding if you added it. Run `hyprctl reload`.
+Before that, remove the keys with **Remove keys** in the Keyboard shortcuts view (or `bin/qamus-keys remove`), or delete the block between `-- qamus: begin` and `-- qamus: end` from `~/.config/hypr/bindings.lua` yourself, and any qamus lines you added by hand. Run `hyprctl reload`. The `bindings.lua.qamus-bak.*` backups next to the file are yours to delete.
 
 Optional cleanup:
 
@@ -208,7 +236,7 @@ Optional cleanup:
 bin/test
 ```
 
-runs the logic tests (`tests/tst_logic.qml`, with `qmltestrunner`, offscreen), checks that every UI string exists in both catalogs and that every `Text` is `Text.PlainText`, and runs `omarchy plugin validate`. The parsing, bounding, history and request-guard logic lives in `src/Logic.js`.
+runs the logic tests (`tests/tst_logic.qml`, with `qmltestrunner`, offscreen), the keybinding writer tests (`tests/test-keys`: `bin/qamus-keys` against scratch copies of `bindings.lua` with a stub `hyprctl`; your real config is never touched), checks that every UI string exists in both catalogs and that every `Text` is `Text.PlainText`, and runs `omarchy plugin validate`. The parsing, bounding, history and request-guard logic lives in `src/Logic.js`.
 
 To try a local qamus build, link it as `~/.local/bin/qamus` (the shell's `PATH` has `~/.local/bin` before `/usr/bin`) and remove the link afterwards. The `QAMUS_BIN` environment variable of the shell process also overrides the binary.
 

@@ -821,4 +821,235 @@ TestCase {
     compare(r.doc, doc)
     compare(Logic.toggleVocabulary(Logic.parseVocabulary("x".repeat(1048577)), { word: "a", lang: "en" }).result, "toolarge")
   }
+
+  // ------------------------------------------------------------ keybindings
+
+  readonly property int mMeta: 0x10000000
+  readonly property int mShift: 0x02000000
+  readonly property int mCtrl: 0x04000000
+  readonly property int mAlt: 0x08000000
+
+  readonly property string bindsFixture: JSON.stringify([
+    { modmask: 64, key: "SPACE", description: "Launch apps", submap: "", mouse: false },
+    { modmask: 68, key: "Q", description: "Dictionary (qamus)", submap: "", mouse: false },
+    { modmask: 69, key: "Q", description: "Dictionary: look up selection", submap: "", mouse: false },
+    { modmask: 72, key: "Q", description: "Dictionary: look up text on screen (OCR)", submap: "", mouse: false },
+    { modmask: 76, key: "Q", description: "Dictionary: copy lookup on/off", submap: "", mouse: false },
+    { modmask: 65, key: "slash", description: "Keybindings menu", submap: "", mouse: false },
+    { modmask: 64 | 16, key: "F1", description: "Help (numlock set)", submap: "", mouse: false },
+    { modmask: 64, key: "mouse:272", description: "Move window", submap: "", mouse: true },
+    { modmask: 64, key: "R", description: "Resize", submap: "resize", mouse: false },
+    { modmask: 0, key: "XF86AudioRaiseVolume", description: "Volume up", submap: "", mouse: false },
+    { modmask: 192, key: "Z", description: "Mine (qamus old)", submap: "", mouse: false },
+    { modmask: "x", key: "W" },
+    null
+  ])
+
+  function test_modmaskDecode() {
+    compare(Logic.decodeModmask(68).join(","), "SUPER,CTRL")
+    compare(Logic.decodeModmask(69).join(","), "SUPER,SHIFT,CTRL")
+    compare(Logic.decodeModmask(72).join(","), "SUPER,ALT")
+    compare(Logic.decodeModmask(76).join(","), "SUPER,CTRL,ALT")
+    compare(Logic.decodeModmask(0).length, 0)
+    compare(Logic.decodeModmask(64 | 16 | 2).join(","), "SUPER")
+    compare(Logic.MOD_BITS.SHIFT, 1)
+    compare(Logic.MOD_BITS.CAPS, 2)
+    compare(Logic.MOD_BITS.CTRL, 4)
+    compare(Logic.MOD_BITS.ALT, 8)
+    compare(Logic.MOD_BITS.MOD2, 16)
+    compare(Logic.MOD_BITS.MOD3, 32)
+    compare(Logic.MOD_BITS.SUPER, 64)
+    compare(Logic.MOD_BITS.MOD5, 128)
+  }
+
+  function test_captureLetters() {
+    compare(Logic.captureKey(Qt.Key_Q, mMeta | mCtrl).combo, "SUPER + CTRL + Q")
+    compare(Logic.captureKey(Qt.Key_Q, mAlt | mShift | mMeta | mCtrl).combo, "SUPER + SHIFT + CTRL + ALT + Q")
+    compare(Logic.captureKey(Qt.Key_A, mCtrl | mAlt).combo, "CTRL + ALT + A")
+    compare(Logic.captureKey(Qt.Key_Z, mMeta).combo, "SUPER + Z")
+    // lower-case key codes map too
+    compare(Logic.captureKey(0x71, mMeta).combo, "SUPER + Q")
+  }
+
+  function test_captureDigitsAndFKeys() {
+    compare(Logic.captureKey(Qt.Key_1, mMeta).combo, "SUPER + 1")
+    compare(Logic.captureKey(Qt.Key_0, mCtrl).combo, "CTRL + 0")
+    compare(Logic.captureKey(Qt.Key_F1, mCtrl).combo, "CTRL + F1")
+    compare(Logic.captureKey(Qt.Key_F12, mMeta).combo, "SUPER + F12")
+    compare(Logic.captureKey(Qt.Key_F24, mMeta).combo, "SUPER + F24")
+    // Shift+1 arrives as "!": still the key 1
+    compare(Logic.captureKey(Qt.Key_Exclam, mMeta | mShift).combo, "SUPER + SHIFT + 1")
+  }
+
+  function test_capturePunctuationAndNamed() {
+    compare(Logic.captureKey(Qt.Key_Slash, mMeta).combo, "SUPER + SLASH")
+    compare(Logic.captureKey(Qt.Key_Question, mMeta | mShift).combo, "SUPER + SHIFT + SLASH")
+    compare(Logic.captureKey(Qt.Key_Comma, mMeta).combo, "SUPER + COMMA")
+    compare(Logic.captureKey(Qt.Key_Period, mMeta).combo, "SUPER + PERIOD")
+    compare(Logic.captureKey(Qt.Key_Semicolon, mMeta).combo, "SUPER + SEMICOLON")
+    compare(Logic.captureKey(Qt.Key_Apostrophe, mMeta).combo, "SUPER + APOSTROPHE")
+    compare(Logic.captureKey(Qt.Key_BracketLeft, mMeta).combo, "SUPER + BRACKETLEFT")
+    compare(Logic.captureKey(Qt.Key_BracketRight, mMeta).combo, "SUPER + BRACKETRIGHT")
+    compare(Logic.captureKey(Qt.Key_Backslash, mMeta).combo, "SUPER + BACKSLASH")
+    compare(Logic.captureKey(Qt.Key_Minus, mMeta).combo, "SUPER + MINUS")
+    compare(Logic.captureKey(Qt.Key_Equal, mMeta).combo, "SUPER + EQUAL")
+    compare(Logic.captureKey(Qt.Key_QuoteLeft, mMeta).combo, "SUPER + GRAVE")
+    compare(Logic.captureKey(Qt.Key_Space, mMeta).combo, "SUPER + SPACE")
+    compare(Logic.captureKey(Qt.Key_Tab, mMeta).combo, "SUPER + TAB")
+    compare(Logic.captureKey(Qt.Key_Return, mMeta).combo, "SUPER + RETURN")
+    compare(Logic.captureKey(Qt.Key_Left, mMeta).combo, "SUPER + LEFT")
+    compare(Logic.captureKey(Qt.Key_Up, mMeta).combo, "SUPER + UP")
+    compare(Logic.captureKey(Qt.Key_Right, mMeta).combo, "SUPER + RIGHT")
+    compare(Logic.captureKey(Qt.Key_Down, mMeta).combo, "SUPER + DOWN")
+    compare(Logic.captureKey(Qt.Key_PageUp, mMeta).combo, "SUPER + PRIOR")
+    compare(Logic.captureKey(Qt.Key_PageDown, mMeta).combo, "SUPER + NEXT")
+    compare(Logic.captureKey(Qt.Key_Home, mMeta).combo, "SUPER + HOME")
+    compare(Logic.captureKey(Qt.Key_End, mMeta).combo, "SUPER + END")
+    compare(Logic.captureKey(Qt.Key_Insert, mMeta).combo, "SUPER + INSERT")
+    compare(Logic.captureKey(Qt.Key_Delete, mMeta).status, "unsupported")
+  }
+
+  function test_captureStatuses() {
+    compare(Logic.captureKey(Qt.Key_Escape, 0).status, "cancel")
+    compare(Logic.captureKey(Qt.Key_Backspace, 0).status, "clear")
+    compare(Logic.captureKey(Qt.Key_Delete, 0).status, "clear")
+    compare(Logic.captureKey(Qt.Key_Meta, mMeta).status, "wait")
+    compare(Logic.captureKey(Qt.Key_Control, mCtrl).status, "wait")
+    compare(Logic.captureKey(Qt.Key_Shift, mShift).status, "wait")
+    compare(Logic.captureKey(Qt.Key_Alt, mAlt).status, "wait")
+    // needs one of SUPER, CTRL, ALT
+    compare(Logic.captureKey(Qt.Key_Q, 0).status, "nomod")
+    compare(Logic.captureKey(Qt.Key_Q, mShift).status, "nomod")
+    compare(Logic.captureKey(Qt.Key_F1, 0).status, "nomod")
+    // Ctrl+Esc is a combination Hyprland cannot name with our table
+    compare(Logic.captureKey(Qt.Key_Escape, mCtrl).status, "unsupported")
+    // keypad and unknown keys are refused rather than guessed
+    compare(Logic.captureKey(Qt.Key_5, mMeta | 0x20000000).status, "unsupported")
+    compare(Logic.captureKey(Qt.Key_unknown, mMeta).status, "unsupported")
+    compare(Logic.captureKey(Qt.Key_CapsLock, mMeta).status, "wait")
+  }
+
+  function test_canonicalCombo() {
+    compare(Logic.canonicalCombo("SUPER + CTRL + Q"), "SUPER + CTRL + Q")
+    compare(Logic.canonicalCombo("ALT + CTRL + SHIFT + SUPER + X"), "SUPER + SHIFT + CTRL + ALT + X")
+    compare(Logic.canonicalCombo("CTRL + SUPER + F1"), "SUPER + CTRL + F1")
+    compare(Logic.canonicalCombo("SHIFT + Q"), "")
+    compare(Logic.canonicalCombo("Q"), "")
+    compare(Logic.canonicalCombo("SUPER + SUPER + Q"), "")
+    compare(Logic.canonicalCombo("SUPER + SHIFT"), "")
+    compare(Logic.canonicalCombo("super + q"), "")
+    compare(Logic.canonicalCombo("SUPER + Q\", \"x\", \"rm -rf ~\") --"), "")
+    compare(Logic.canonicalCombo("SUPER + Q\n"), "")
+    compare(Logic.canonicalCombo(null), "")
+    compare(Logic.canonicalCombo(5), "")
+  }
+
+  function test_parseCombo() {
+    var p = Logic.parseCombo("SUPER + SHIFT + CTRL + Q")
+    compare(p.mask, 64 | 1 | 4)
+    compare(p.key, "Q")
+    compare(Logic.parseCombo("SUPER + CTRL + ALT + Q").mask, 76)
+    compare(Logic.parseCombo("nope"), null)
+    compare(Logic.comboFromBind(69, "q"), "SUPER + SHIFT + CTRL + Q")
+  }
+
+  function test_parseBinds() {
+    var binds = Logic.parseBinds(bindsFixture)
+    // the mouse bind, the submap bind and the malformed rows are dropped
+    compare(binds.length, 9)
+    var ours = binds.filter(function(b) { return b.ours })
+    compare(ours.length, 5)   // four ours + "Mine (qamus old)"
+    compare(binds[0].key, "SPACE")
+    compare(binds[0].mask, 64)
+    // lock bits (MOD2 = 16) are ignored
+    var help = binds.filter(function(b) { return b.key === "F1" })[0]
+    compare(help.mask, 64)
+    compare(Logic.parseBinds("nope").length, 0)
+    compare(Logic.parseBinds("{}").length, 0)
+    compare(Logic.parseBinds("").length, 0)
+    compare(Logic.parseBinds("[" + "0,".repeat(10) + "0]").length, 0)
+  }
+
+  function test_conflicts() {
+    var binds = Logic.parseBinds(bindsFixture)
+    compare(Logic.bindConflict("SUPER + SPACE", binds).description, "Launch apps")
+    compare(Logic.bindConflict("SUPER + SHIFT + SLASH", binds).description, "Keybindings menu")
+    compare(Logic.bindConflict("SUPER + F1", binds).description, "Help (numlock set)")
+    // our own binds are not conflicts
+    compare(Logic.bindConflict("SUPER + CTRL + Q", binds), null)
+    compare(Logic.bindConflict("SUPER + ALT + Q", binds), null)
+    // a free key
+    compare(Logic.bindConflict("SUPER + CTRL + J", binds), null)
+    compare(Logic.bindConflict("garbage", binds), null)
+
+    var checks = Logic.keysChecks({ open: "SUPER + SPACE", ocr: "SUPER + ALT + Q", selection: "SUPER + ALT + Q", copyToggle: "" }, binds)
+    compare(checks.open.conflict, "Launch apps")
+    compare(checks.ocr.conflict, "")
+    compare(checks.ocr.duplicate, "")
+    compare(checks.selection.duplicate, "ocr")
+    compare(checks.copyToggle.combo, "")
+    verify(Logic.keysBlocked(checks))
+    verify(!Logic.keysBlocked(Logic.keysChecks(Logic.defaultDraft(), binds)))
+  }
+
+  function test_writerPayload() {
+    var payload = JSON.parse(Logic.writerPayload(Logic.defaultDraft()))
+    compare(payload.binds.open, "SUPER + CTRL + Q")
+    compare(payload.binds.ocr, "SUPER + ALT + Q")
+    compare(payload.binds.selection, "SUPER + SHIFT + CTRL + Q")
+    compare(payload.binds.copyToggle, "SUPER + CTRL + ALT + Q")
+    var partial = JSON.parse(Logic.writerPayload({ open: "CTRL + SUPER + O", ocr: "", selection: "evil\", x", copyToggle: undefined }))
+    compare(partial.binds.open, "SUPER + CTRL + O")
+    compare(partial.binds.ocr, null)
+    compare(partial.binds.selection, null)
+    compare(partial.binds.copyToggle, null)
+    compare(Object.keys(partial.binds).length, 4)
+  }
+
+  function test_keysStatus() {
+    var s = Logic.parseKeysStatus('{"ok":true,"exists":true,"path":"/x","block":true,"binds":{"open":"CTRL + SUPER + Q","ocr":"bad","evil":"SUPER + Z"},"legacy":[90,"x",92]}')
+    verify(s.ok)
+    verify(s.block)
+    compare(s.binds.open, "SUPER + CTRL + Q")
+    compare(s.binds.ocr, undefined)
+    compare(s.binds.evil, undefined)
+    compare(s.legacy.length, 2)
+    verify(!Logic.parseKeysStatus("").ok)
+    verify(!Logic.parseKeysStatus("junk").ok)
+    verify(!Logic.parseKeysStatus('{"ok":false}').ok)
+    verify(!Logic.parseKeysStatus("x".repeat(20000)).ok)
+
+    var drafted = Logic.draftFromStatus(s)
+    compare(drafted.open, "SUPER + CTRL + Q")
+    compare(drafted.ocr, "")
+    compare(Logic.draftFromStatus(Logic.parseKeysStatus('{"ok":true,"block":false,"binds":{},"legacy":[]}')).ocr, "SUPER + ALT + Q")
+  }
+
+  function test_keysPrompt() {
+    var none = Logic.parseKeysStatus('{"ok":true,"block":false,"binds":{},"legacy":[]}')
+    var block = Logic.parseKeysStatus('{"ok":true,"block":true,"binds":{},"legacy":[]}')
+    var legacy = Logic.parseKeysStatus('{"ok":true,"block":false,"binds":{},"legacy":[91]}')
+    verify(Logic.needsKeysPrompt(none, {}))
+    verify(Logic.needsKeysPrompt(none, null))
+    verify(!Logic.needsKeysPrompt(none, { keysPrompted: true }))
+    verify(!Logic.needsKeysPrompt(block, {}))
+    verify(!Logic.needsKeysPrompt(legacy, {}))
+    verify(!Logic.needsKeysPrompt(Logic.parseKeysStatus("junk"), {}))
+  }
+
+  function test_keysResultAndPayload() {
+    verify(Logic.parseKeysResult('{"ok":true,"changed":true,"reloaded":true}', 0).ok)
+    var bad = Logic.parseKeysResult('{"ok":false,"error":"Hyprland reported a config error"}', 1)
+    verify(!bad.ok)
+    compare(bad.error, "Hyprland reported a config error")
+    verify(!Logic.parseKeysResult("", 1).ok)
+    verify(!Logic.parseKeysResult('{"ok":true}', 1).ok)
+    compare(Logic.parseKeysResult('{"ok":false,"error":"' + "e".repeat(900) + '"}', 1).error.length, 400)
+    compare(Logic.parsePayload('{"keys":"setup"}').keys, "setup")
+    compare(Logic.parsePayload('{"keys":"other"}').keys, "")
+    compare(Logic.parsePayload('{"query":"a"}').keys, "")
+    compare(Logic.fileUrlPath("file:///home/a%20b/x"), "/home/a b/x")
+    compare(Logic.fileUrlPath("https://x"), "")
+  }
 }
+

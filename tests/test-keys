@@ -1,0 +1,282 @@
+#!/bin/bash
+# Tests bin/qamus-keys against scratch copies: HOME and XDG_CONFIG_HOME point
+# into a temporary directory and a stub `hyprctl` comes first in PATH. The real
+# ~/.config is never read or written.
+
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+
+fails=0
+checks=0
+ok() { checks=$((checks + 1)); }
+bad() { checks=$((checks + 1)); fails=$((fails + 1)); echo "FAIL: $*" >&2; }
+expect_eq() { if [[ $2 == "$3" ]]; then ok; else bad "$1: expected [$3] got [$2]"; fi; }
+expect_has() { if [[ $2 == *"$3"* ]]; then ok; else bad "$1: [$2] lacks [$3]"; fi; }
+expect_lacks() { if [[ $2 != *"$3"* ]]; then ok; else bad "$1: [$2] has [$3]"; fi; }
+
+export HOME=$scratch/home
+export XDG_CONFIG_HOME=$HOME/.config
+plugdir=$HOME/.config/omarchy/plugins/io.github.korex-f.qamus
+mkdir -p "$plugdir/bin" "$XDG_CONFIG_HOME/hypr" "$scratch/stub"
+cp "$root/bin/qamus-keys" "$plugdir/bin/qamus-keys"
+tool=$plugdir/bin/qamus-keys
+file=$XDG_CONFIG_HOME/hypr/bindings.lua
+
+export STUB_LOG=$scratch/hyprctl.log
+export STUB_ERRORS=$scratch/errors
+cat >"$scratch/stub/hyprctl" <<'STUB'
+#!/bin/bash
+echo "$*" >>"$STUB_LOG"
+if [[ ${1:-} == configerrors ]]; then
+  # While STUB_FAIL_IF_HAS is in bindings.lua, simulate a config error.
+  if [[ -n ${STUB_FAIL_IF_HAS:-} ]] && grep -q -- "$STUB_FAIL_IF_HAS" "$XDG_CONFIG_HOME/hypr/bindings.lua"; then
+    echo "config error: bad bind near line 7"
+  elif [[ -f $STUB_ERRORS ]]; then
+    cat "$STUB_ERRORS"
+  fi
+fi
+exit 0
+STUB
+chmod +x "$scratch/stub/hyprctl"
+export PATH=$scratch/stub:$PATH
+
+reset_file() {
+  printf '%s\n' '-- my config' 'o.bind("SUPER + B", "Browser", "firefox")' >"$file"
+  rm -f "$file".qamus-bak.* "$STUB_LOG" "$STUB_ERRORS"
+  : >"$STUB_LOG"
+}
+
+run() { # prints stdout; sets $code
+  code=0
+  out=$("$tool" "$@" 2>"$scratch/err") || code=$?
+  err=$(cat "$scratch/err")
+}
+
+defaults='{"binds":{"open":"SUPER + CTRL + Q","ocr":"SUPER + ALT + Q","selection":"SUPER + SHIFT + CTRL + Q","copyToggle":"SUPER + CTRL + ALT + Q"}}'
+
+# --- append
+reset_file
+run write --json "$defaults"
+expect_eq "append exit" "$code" 0
+expect_eq "append ok" "$(jq -r .ok <<<"$out")" true
+expect_eq "append reloaded" "$(jq -r .reloaded <<<"$out")" true
+expected='-- my config
+o.bind("SUPER + B", "Browser", "firefox")
+
+-- qamus: begin
+-- Managed by the qamus plugin (Keys view in the overlay, or bin/qamus-keys). Save rewrites this block; the rest of the file is never touched.
+o.bind("SUPER + CTRL + Q", "Dictionary (qamus)", "omarchy-shell shell toggle io.github.korex-f.qamus")
+o.bind("SUPER + ALT + Q", "Dictionary: look up text on screen (OCR)", os.getenv("HOME") .. "/.config/omarchy/plugins/io.github.korex-f.qamus/bin/qamus-ocr-lookup")
+o.bind("SUPER + SHIFT + CTRL + Q", "Dictionary: look up selection", os.getenv("HOME") .. "/.config/omarchy/plugins/io.github.korex-f.qamus/bin/qamus-lookup-selection")
+o.bind("SUPER + CTRL + ALT + Q", "Dictionary: copy lookup on/off", "omarchy-shell shell summon io.github.korex-f.qamus '"'"'{\"popup\":\"toggle\"}'"'"'")
+-- qamus: end'
+expect_eq "appended file" "$(cat "$file")" "$expected"
+expect_has "reload called" "$(cat "$STUB_LOG")" "reload"
+expect_has "configerrors called" "$(cat "$STUB_LOG")" "configerrors"
+expect_eq "one backup" "$(ls "$file".qamus-bak.* | wc -l)" 1
+expect_eq "backup is the original" "$(wc -l <"$(ls "$file".qamus-bak.* | head -1)")" 2
+
+# --- status
+run status
+expect_eq "status block" "$(jq -r .block <<<"$out")" true
+expect_eq "status open" "$(jq -r .binds.open <<<"$out")" "SUPER + CTRL + Q"
+expect_eq "status copyToggle" "$(jq -r .binds.copyToggle <<<"$out")" "SUPER + CTRL + ALT + Q"
+expect_eq "status legacy" "$(jq -c .legacy <<<"$out")" "[]"
+
+# --- replace (change one, unbind one, normalise order)
+run write --json '{"binds":{"open":"CTRL + SUPER + O","ocr":null,"selection":"SUPER + SHIFT + F1"}}'
+expect_eq "replace exit" "$code" 0
+run status
+expect_eq "replace open canonical" "$(jq -r .binds.open <<<"$out")" "SUPER + CTRL + O"
+expect_eq "replace ocr gone" "$(jq -r '.binds.ocr // "none"' <<<"$out")" none
+expect_eq "replace copyToggle gone" "$(jq -r '.binds.copyToggle // "none"' <<<"$out")" none
+expect_eq "replace selection" "$(jq -r .binds.selection <<<"$out")" "SUPER + SHIFT + F1"
+expect_eq "one block only" "$(grep -c '^-- qamus: begin' "$file")" 1
+expect_has "other lines kept" "$(cat "$file")" 'o.bind("SUPER + B", "Browser", "firefox")'
+expect_eq "first line kept" "$(head -1 "$file")" "-- my config"
+
+# --- stdin and file input
+printf '%s' "$defaults" | "$tool" write - >/dev/null
+run status
+expect_eq "stdin write" "$(jq -r .binds.ocr <<<"$out")" "SUPER + ALT + Q"
+printf '%s' '{"binds":{"open":"SUPER + Q"}}' >"$scratch/in.json"
+run write "$scratch/in.json"
+expect_eq "file write" "$code" 0
+
+# --- remove
+run remove
+expect_eq "remove exit" "$code" 0
+expect_lacks "block removed" "$(cat "$file")" "qamus: begin"
+expect_lacks "binds removed" "$(cat "$file")" "Dictionary"
+expect_has "rest kept after remove" "$(cat "$file")" 'o.bind("SUPER + B", "Browser", "firefox")'
+run status
+expect_eq "status no block" "$(jq -r .block <<<"$out")" false
+run remove
+expect_eq "remove without block" "$(jq -r .changed <<<"$out")" false
+
+# --- no duplicate blank lines when written again
+run write --json "$defaults"
+run remove
+run write --json "$defaults"
+expect_eq "no blank pile-up" "$(grep -c '^$' "$file")" 1
+
+# --- file without trailing newline, and an empty file
+printf 'o.bind("SUPER + B", "Browser", "firefox")' >"$file"
+run write --json "$defaults"
+expect_eq "no trailing newline ok" "$code" 0
+expect_eq "no trailing newline kept line" "$(head -1 "$file")" 'o.bind("SUPER + B", "Browser", "firefox")'
+: >"$file"
+run write --json "$defaults"
+expect_eq "empty file ok" "$code" 0
+expect_eq "empty file starts with block" "$(head -1 "$file")" "-- qamus: begin"
+
+# --- an old hand-made block (README dofile version) is replaced
+cat >"$file" <<'LUA'
+-- top
+-- qamus: begin
+do
+  local qamus = os.getenv("HOME") .. "/x/hypr/qamus.lua"
+  pcall(dofile, qamus)
+end
+-- qamus: end
+-- bottom
+LUA
+run write --json "$defaults"
+expect_eq "old block replaced" "$code" 0
+expect_lacks "dofile gone" "$(cat "$file")" "dofile"
+expect_eq "top kept" "$(head -1 "$file")" "-- top"
+expect_eq "bottom kept" "$(tail -1 "$file")" "-- bottom"
+
+# --- legacy unmarked lines are reported, never touched
+cat >"$file" <<'LUA'
+-- qamus dictionary
+o.bind("SUPER + CTRL + Q", "Dictionary (qamus)", "omarchy-shell shell toggle io.github.korex-f.qamus")
+-- o.bind("SUPER + Z", "x", "omarchy-shell shell toggle io.github.korex-f.qamus")
+o.bind("SUPER + ALT + Q", "Dictionary: OCR", os.getenv("HOME") .. "/.config/omarchy/plugins/io.github.korex-f.qamus/bin/qamus-ocr-lookup")
+LUA
+cp "$file" "$scratch/legacy.lua"
+run status
+expect_eq "legacy lines" "$(jq -c .legacy <<<"$out")" "[2,4]"
+expect_eq "legacy no block" "$(jq -r .block <<<"$out")" false
+run write --json '{"binds":{"open":"SUPER + CTRL + Y"}}'
+expect_eq "legacy still there" "$(head -4 "$file")" "$(cat "$scratch/legacy.lua")"
+run status
+expect_eq "legacy after write" "$(jq -c .legacy <<<"$out")" "[2,4]"
+expect_eq "block after legacy" "$(jq -r .block <<<"$out")" true
+
+# --- rollback when Hyprland reports an error
+reset_file
+before=$(cat "$file")
+STUB_FAIL_IF_HAS='qamus: begin' run write --json "$defaults"
+expect_eq "rollback exit" "$code" 1
+expect_has "rollback message" "$err" "config error"
+expect_eq "rollback ok flag" "$(jq -r .ok <<<"$out")" false
+expect_eq "file restored" "$(cat "$file")" "$before"
+expect_eq "reloaded twice" "$(grep -c '^reload' "$STUB_LOG")" 2
+
+# --- an error that existed before is not blamed on us
+reset_file
+echo "old unrelated error" >"$STUB_ERRORS"
+run write --json "$defaults"
+expect_eq "preexisting error tolerated" "$code" 0
+expect_has "block written" "$(cat "$file")" "qamus: begin"
+
+# --- backups pruned to 3
+reset_file
+for i in 1 2 3 4 5; do
+  run write --json "{\"binds\":{\"open\":\"SUPER + CTRL + F$i\"}}"
+done
+expect_eq "three backups kept" "$(ls "$file".qamus-bak.* | wc -l)" 3
+touch "$file.qamus-bak.1"
+run write --json "$defaults"
+expect_eq "old backup pruned" "$(ls "$file".qamus-bak.1 2>/dev/null | wc -l)" 0
+
+# --- plugin outside HOME gets an absolute path
+reset_file
+mkdir -p "$scratch/opt/plug/bin"
+cp "$root/bin/qamus-keys" "$scratch/opt/plug/bin/"
+"$scratch/opt/plug/bin/qamus-keys" write --json "$defaults" >/dev/null
+expect_has "absolute path" "$(cat "$file")" "\"$scratch/opt/plug/bin/qamus-ocr-lookup\""
+
+# --- symlinked bindings.lua: the target is edited in place, the link stays
+reset_file
+mkdir -p "$scratch/dotfiles"
+mv "$file" "$scratch/dotfiles/bindings.lua"
+ln -s "$scratch/dotfiles/bindings.lua" "$file"
+run write --json "$defaults"
+expect_eq "symlink kept" "$(test -L "$file" && echo link)" link
+expect_has "symlink target written" "$(cat "$scratch/dotfiles/bindings.lua")" "qamus: begin"
+rm "$file"
+mv "$scratch/dotfiles/bindings.lua" "$file"
+rm -f "$scratch/dotfiles"/*
+
+# --- rejected input never touches the file
+reset_file
+before=$(cat "$file")
+reject() {
+  run write --json "$1"
+  if [[ $code -eq 2 ]]; then ok; else bad "should reject (exit $code): $1"; fi
+  expect_eq "unchanged after: $1" "$(cat "$file")" "$before"
+  expect_eq "no backup after: $1" "$(ls "$file".qamus-bak.* 2>/dev/null | wc -l)" 0
+}
+reject 'not json'
+reject '[]'
+reject '{"binds":[]}'
+reject '{"binds":{"open":5}}'
+reject '{"binds":{"nope":"SUPER + Q"}}'
+reject '{"binds":{"open":"Q"}}'
+reject '{"binds":{"open":"SHIFT + Q"}}'
+reject '{"binds":{"open":"SUPER + SUPER + Q"}}'
+reject '{"binds":{"open":"SUPER + SHIFT"}}'
+reject '{"binds":{"open":"super + q"}}'
+reject '{"binds":{"open":"SUPER + CTRL + Q", "ocr":"CTRL + SUPER + Q"}}'
+reject '{"binds":{"open":"SUPER + Q\", \"x\", \"rm -rf ~\") --"}}'
+reject '{"binds":{"open":"SUPER + Q\n-- qamus: end"}}'
+reject '{"binds":{"open":"SUPER + Q\topen\tSUPER + Z"}}'
+reject '{"binds":{"open\", \"x":"SUPER + Q"}}'
+reject '{"binds":{"open":"SUPER + Q$(touch /tmp/pwned)"}}'
+reject '{"binds":{"open":"SUPER + CTRL + QQQQQQQQQQQQQQQQQQQQQQQQQQ"}}'
+reject '{"command":"rm -rf ~","binds":"x"}'
+[[ ! -e /tmp/pwned ]] && ok || bad "command substitution ran"
+run write --json "$(printf 'x%.0s' $(seq 1 5000))"
+expect_eq "oversized input" "$code" 2
+run bogus
+expect_eq "unknown command" "$code" 2
+
+# --- unbalanced markers are refused
+printf '%s\n' '-- qamus: begin' 'o.bind("SUPER + B", "x", "y")' >"$file"
+cp "$file" "$scratch/unbalanced"
+run write --json "$defaults"
+expect_eq "unbalanced refused" "$code" 1
+expect_eq "unbalanced untouched" "$(cat "$file")" "$(cat "$scratch/unbalanced")"
+printf '%s\n' '-- qamus: end' '-- qamus: begin' >"$file"
+run write --json "$defaults"
+expect_eq "reversed refused" "$code" 1
+
+# --- missing file is not created
+rm -f "$file"
+run write --json "$defaults"
+expect_eq "missing file refused" "$code" 1
+expect_eq "missing file not created" "$(test -e "$file" && echo yes || echo no)" no
+run status
+expect_eq "status missing" "$(jq -r .exists <<<"$out")" false
+
+# --- no hyprctl: still written, reloaded false
+reset_file
+PATH_SAVE=$PATH
+PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vx "$scratch/stub" | paste -sd:)
+if ! command -v hyprctl >/dev/null 2>&1; then
+  run write --json "$defaults"
+  expect_eq "no hyprctl exit" "$code" 0
+  expect_eq "no hyprctl reloaded" "$(jq -r .reloaded <<<"$out")" false
+fi
+PATH=$PATH_SAVE
+
+if ((fails > 0)); then
+  echo "$fails of $checks qamus-keys checks failed" >&2
+  exit 1
+fi
+echo "ok - qamus-keys ($checks checks)"

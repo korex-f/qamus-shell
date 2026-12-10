@@ -69,6 +69,11 @@ BarWidget {
     root.summon(JSON.stringify({ history: "clear" }))
   }
 
+  function openKeys() {
+    root.close()
+    root.summon(JSON.stringify({ keys: "setup" }))
+  }
+
   function openVocabulary() {
     if (!root.vocabPath) return
     root.close()
@@ -234,6 +239,11 @@ BarWidget {
         height: visible ? Style.spacing.popupRowHeight : 0
         label: strings.t("bar.vocabularyOpen")
         onTriggered: root.openVocabulary()
+      }
+
+      MenuRow {
+        label: strings.t("bar.keys")
+        onTriggered: root.openKeys()
       }
 
       MenuRow {

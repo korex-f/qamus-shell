@@ -39,10 +39,13 @@ for qml in "$root"/src/*.qml; do
   echo "ok - every Text is PlainText in $(basename "$qml") ($texts)"
 done
 
-bash -n "$root/bin/test" "$root/bin/qamus-lookup-selection" "$root/bin/qamus-ocr-lookup"
+bash -n "$root/bin/test" "$root/bin/qamus-lookup-selection" "$root/bin/qamus-ocr-lookup" "$root/bin/qamus-keys" "$root/tests/test-keys"
 if command -v shellcheck >/dev/null; then
-  shellcheck "$root/bin/test" "$root/bin/qamus-lookup-selection" "$root/bin/qamus-ocr-lookup"
+  shellcheck "$root/bin/test" "$root/bin/qamus-lookup-selection" "$root/bin/qamus-ocr-lookup" "$root/bin/qamus-keys" "$root/tests/test-keys"
 fi
+
+# The keybinding writer, against scratch copies and a stub hyprctl.
+bash "$root/tests/test-keys"
 
 if command -v omarchy >/dev/null; then
   omarchy plugin validate "$root"

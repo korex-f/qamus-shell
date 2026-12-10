@@ -66,6 +66,22 @@ Item {
   property bool historyBlocked: false
   property bool historyWarned: false
 
+  // Keys view: choose the keybindings, written by bin/qamus-keys (see Logic.js).
+  property bool keysMode: false
+  property var keysDraft: Logic.defaultDraft()
+  property bool keysDirty: false
+  property var keysStatus: null
+  property var keysBinds: []
+  property bool keysBindsOk: true
+  property int keysIndex: 0
+  property bool keysCapture: false
+  property bool keysBusy: false
+  property string keysMessage: ""
+  readonly property var keysChecks: Logic.keysChecks(keysDraft, keysBinds)
+  readonly property bool keysHasBlock: keysStatus !== null && keysStatus.block === true
+  readonly property int keysItemCount: Logic.KEY_ACTIONS.length + 2 + (keysHasBlock ? 1 : 0)
+  readonly property string keysScript: Logic.fileUrlPath(Qt.resolvedUrl("../bin/qamus-keys"))
+
   readonly property var selected: selectedIndex >= 0 && selectedIndex < suggestions.length ? suggestions[selectedIndex] : null
 
   // Shares the [menu] surface tokens, as Emojis does.
@@ -89,7 +105,7 @@ Item {
   readonly property int listRows: 8
   readonly property int messageRows: 3
   readonly property bool showResults: (root.query !== "" || root.historyMode) && root.binState !== "missing" && root.suggestState !== "error" && root.suggestState !== "empty"
-  readonly property int bodyHeight: rowHeight * (showResults ? listRows : messageRows)
+  readonly property int bodyHeight: rowHeight * (keysMode ? 11 : showResults ? listRows : messageRows)
   property int cardHeight: Math.min(
     bodyHeight + headerHeight + footer.height + contentSpacing * 3 + 1 + card.contentTopInset + card.contentBottomInset,
     panel.height - Style.gapsOut * 2)
@@ -135,6 +151,8 @@ Item {
       return
     }
     root.opened = true
+    root.keysMode = false
+    root.keysCapture = false
     root.toast = ""
     root.checkBinary()
     root.loadVocabulary()
@@ -147,9 +165,124 @@ Item {
       input.forceActiveFocus()
       input.selectAll()
     })
+    if (payload.keys) root.openKeys()
+    else if (copyPopup.entry.keysPrompted !== true && root.keysScript && !payload.query)
+      root.spawn("keysAuto", 0, ["bash", root.keysScript, "status"])
+  }
+
+  // ------------------------------------------------------------ keys view
+
+  function openKeys() {
+    root.keysMode = true
+    root.keysCapture = false
+    root.keysIndex = 0
+    root.keysMessage = ""
+    root.keysDirty = false
+    root.keysDraft = Logic.defaultDraft()
+    root.keysStatus = null
+    root.keysBinds = []
+    root.keysBindsOk = true
+    cancelAll()
+    root.spawn("keysStatus", 0, ["bash", root.keysScript, "status"])
+    root.spawn("keysBinds", 0, ["hyprctl", "binds", "-j"])
+    Qt.callLater(function() { keysScope.forceActiveFocus() })
+  }
+
+  function closeKeys() {
+    root.keysMode = false
+    root.keysCapture = false
+    Qt.callLater(function() { input.forceActiveFocus() })
+  }
+
+  function setKey(id, combo) {
+    var d = {}
+    for (var k in root.keysDraft) d[k] = root.keysDraft[k]
+    d[id] = combo
+    root.keysDraft = d
+    root.keysDirty = true
+    root.keysMessage = ""
+  }
+
+  function keysSave() {
+    if (root.keysBusy || root.keysScript === "") return
+    if (Logic.keysBlocked(root.keysChecks)) { root.keysMessage = strings.t("keys.blocked"); return }
+    root.keysBusy = true
+    root.keysMessage = strings.t("keys.busy")
+    root.spawn("keysWrite", 0, ["bash", root.keysScript, "write", "--json", Logic.writerPayload(root.keysDraft)])
+  }
+
+  function keysRemove() {
+    if (root.keysBusy || root.keysScript === "") return
+    root.keysBusy = true
+    root.keysMessage = strings.t("keys.busy")
+    root.spawn("keysRemove", 0, ["bash", root.keysScript, "remove"])
+  }
+
+  function keysSkip() {
+    copyPopup.setSetting("keysPrompted", true)
+    root.closeKeys()
+  }
+
+  function keysActivate(index) {
+    root.keysIndex = index
+    var n = Logic.KEY_ACTIONS.length
+    if (index < n) { root.keysCapture = true; root.keysMessage = ""; return }
+    if (index === n) root.keysSave()
+    else if (index === n + 1) root.keysSkip()
+    else root.keysRemove()
+  }
+
+  function keysCaptured(event) {
+    var r = Logic.captureKey(event.key, event.modifiers)
+    var id = Logic.KEY_ACTIONS[root.keysIndex].id
+    if (r.status === "wait") return
+    if (r.status === "cancel") root.keysCapture = false
+    else if (r.status === "clear") { root.setKey(id, ""); root.keysCapture = false }
+    else if (r.status === "ok") { root.setKey(id, r.combo); root.keysCapture = false }
+    else if (r.status === "nomod") root.keysMessage = strings.t("keys.needMod")
+    else root.keysMessage = strings.t("keys.unsupported")
+  }
+
+  function keysPressed(event) {
+    event.accepted = true
+    if (event.isAutoRepeat) return
+    if (root.keysCapture) { root.keysCaptured(event); return }
+    var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+    var n = Logic.KEY_ACTIONS.length
+    var count = root.keysItemCount
+    if (event.key === Qt.Key_Escape) root.closeKeys()
+    else if (event.key === Qt.Key_Down || event.key === Qt.Key_Tab || (ctrl && event.key === Qt.Key_N))
+      root.keysIndex = (root.keysIndex + 1) % count
+    else if (event.key === Qt.Key_Up || event.key === Qt.Key_Backtab || (ctrl && event.key === Qt.Key_P))
+      root.keysIndex = (root.keysIndex + count - 1) % count
+    else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
+      root.keysActivate(root.keysIndex)
+    else if ((event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete) && root.keysIndex < n)
+      root.setKey(Logic.KEY_ACTIONS[root.keysIndex].id, "")
+    else if (event.key === Qt.Key_R && !ctrl && root.keysIndex < n)
+      root.setKey(Logic.KEY_ACTIONS[root.keysIndex].id, Logic.KEY_ACTIONS[root.keysIndex].defaultCombo)
+    else event.accepted = false
+  }
+
+  // What the notice area under the rows says.
+  readonly property string keysNotice: {
+    if (root.keysCapture && root.keysMessage === "") return strings.t("keys.captureHint")
+    if (root.keysMessage !== "") return root.keysMessage
+    var n = Logic.KEY_ACTIONS.length
+    if (root.keysIndex < n) {
+      var c = root.keysChecks[Logic.KEY_ACTIONS[root.keysIndex].id]
+      if (c.conflict !== "") return strings.t("keys.conflict").arg(c.combo).arg(c.conflict)
+      if (c.duplicate !== "") return strings.t("keys.duplicate")
+    }
+    if (Logic.keysBlocked(root.keysChecks)) return strings.t("keys.blocked")
+    if (root.keysStatus !== null && root.keysStatus.legacy.length > 0) return strings.t("keys.legacy")
+    if (!root.keysBindsOk) return strings.t("keys.bindsUnavailable")
+    return strings.t("keys.intro")
   }
 
   function close() {
+    root.keysMode = false
+    root.keysCapture = false
     root.opened = false
     root.cancelAll()
   }
@@ -249,6 +382,42 @@ Item {
 
   // A process finished (never a killed or superseded one: the tracker says so).
   function finished(kind, id, code, output) {
+    if (kind === "keysAuto") {
+      var auto = Logic.parseKeysStatus(output)
+      if (code === 0 && root.opened && !root.keysMode && root.query === ""
+          && Logic.needsKeysPrompt(auto, copyPopup.entry)) {
+        copyPopup.setSetting("keysPrompted", true)
+        root.openKeys()
+      }
+      return
+    }
+    if (kind === "keysStatus") {
+      if (!root.keysMode) return
+      var st = Logic.parseKeysStatus(output)
+      root.keysStatus = st.ok ? st : { ok: false, block: false, binds: {}, legacy: [] }
+      if (st.ok && !root.keysDirty) root.keysDraft = Logic.draftFromStatus(st)
+      return
+    }
+    if (kind === "keysBinds") {
+      var list = Logic.parseBinds(output)
+      root.keysBindsOk = code === 0 && list.length > 0
+      root.keysBinds = list
+      return
+    }
+    if (kind === "keysWrite" || kind === "keysRemove") {
+      root.keysBusy = false
+      var res = Logic.parseKeysResult(output, code)
+      if (res.ok) {
+        root.keysMessage = kind === "keysRemove" ? strings.t("keys.removed")
+          : res.reloaded ? strings.t("keys.saved") : strings.t("keys.savedNoReload")
+        if (kind === "keysWrite") copyPopup.setSetting("keysPrompted", true)
+        root.keysDirty = kind === "keysWrite"
+        root.spawn("keysStatus", 0, ["bash", root.keysScript, "status"])
+      } else {
+        root.keysMessage = strings.t("keys.failed").arg(res.error || strings.t("errorFallback"))
+      }
+      return
+    }
     if (kind === "check") {
       root.binState = code === 0 ? "ok" : "missing"
       if (code === 0 && root.opened && root.query && root.suggestState === "idle") root.runSuggest()
@@ -684,7 +853,7 @@ Item {
             textFormat: Text.PlainText
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            visible: root.historyMode && input.text.length === 0
+            visible: root.historyMode && input.text.length === 0 && !root.keysMode
             text: strings.t("history.recent")
             color: root.foreground
             opacity: 0.55
@@ -692,8 +861,22 @@ Item {
             font.pixelSize: Style.font.bodySmall
           }
 
+          Text {
+            textFormat: Text.PlainText
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            visible: root.keysMode
+            text: strings.t("keys.title")
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.heading
+            elide: Text.ElideRight
+          }
+
           TextInput {
             id: input
+            visible: !root.keysMode
             anchors.left: parent.left
             anchors.right: recentLabel.visible ? recentLabel.left : parent.right
             anchors.rightMargin: recentLabel.visible ? Style.space(8) : 0
@@ -723,6 +906,8 @@ Item {
               } else if (ctrl && event.key === Qt.Key_Delete && root.historyMode) {
                 if (event.modifiers & Qt.ShiftModifier) root.clearHistory()
                 else root.forgetSelected()
+              } else if (ctrl && event.key === Qt.Key_K) {
+                root.openKeys()
               } else if (ctrl && event.key === Qt.Key_S) {
                 root.saveSelected()
               } else if (ctrl && (event.key === Qt.Key_C || event.key === Qt.Key_Y)) {
@@ -754,8 +939,120 @@ Item {
           opacity: 0.5
         }
 
+        FocusScope {
+          id: keysScope
+          width: parent.width
+          height: root.bodyHeight
+          visible: root.keysMode
+          Keys.onPressed: function(event) { root.keysPressed(event) }
+
+          Column {
+            anchors.fill: parent
+            spacing: Style.space(2)
+
+            Repeater {
+              model: Logic.KEY_ACTIONS
+              delegate: Rectangle {
+                id: keyRow
+                required property int index
+                required property var modelData
+                readonly property bool current: index === root.keysIndex
+                readonly property var check: root.keysChecks[modelData.id]
+                width: parent.width
+                height: root.rowHeight
+                radius: root.cornerRadius
+                color: current ? root.selectedBackground : "transparent"
+
+                Text {
+                  textFormat: Text.PlainText
+                  anchors.left: parent.left
+                  anchors.leftMargin: Style.space(8)
+                  anchors.right: combo.left
+                  anchors.rightMargin: Style.space(8)
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: strings.t("keys.action." + keyRow.modelData.id)
+                  color: keyRow.current ? root.selectedText : root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.title
+                  elide: Text.ElideRight
+                }
+                Text {
+                  id: combo
+                  textFormat: Text.PlainText
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(8)
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: keyRow.current && root.keysCapture ? strings.t("keys.press")
+                    : (keyRow.check.conflict !== "" || keyRow.check.duplicate !== "" ? "! " : "")
+                      + (keyRow.check.combo !== "" ? keyRow.check.combo : strings.t("keys.unset"))
+                  color: keyRow.current ? root.selectedText : root.foreground
+                  opacity: keyRow.check.combo === "" && !(keyRow.current && root.keysCapture) ? 0.5 : 1
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.body
+                  font.bold: keyRow.check.conflict !== "" || keyRow.check.duplicate !== ""
+                }
+                MouseArea {
+                  anchors.fill: parent
+                  onClicked: { root.keysActivate(keyRow.index); keysScope.forceActiveFocus() }
+                }
+              }
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              width: parent.width
+              height: root.rowHeight * 2
+              topPadding: Style.space(4)
+              leftPadding: Style.space(8)
+              rightPadding: Style.space(8)
+              wrapMode: Text.Wrap
+              maximumLineCount: 4
+              elide: Text.ElideRight
+              text: root.keysNotice
+              color: root.foreground
+              opacity: 0.7
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            Repeater {
+              model: [{ id: "save", label: "keys.save" }, { id: "skip", label: "keys.skip" }, { id: "remove", label: "keys.remove" }]
+              delegate: Rectangle {
+                id: keyButton
+                required property int index
+                required property var modelData
+                readonly property int itemIndex: Logic.KEY_ACTIONS.length + index
+                readonly property bool current: itemIndex === root.keysIndex
+                visible: modelData.id !== "remove" || root.keysHasBlock
+                width: parent.width
+                height: visible ? root.rowHeight : 0
+                radius: root.cornerRadius
+                color: current ? root.selectedBackground : "transparent"
+                opacity: root.keysBusy ? 0.5 : 1
+
+                Text {
+                  textFormat: Text.PlainText
+                  anchors.left: parent.left
+                  anchors.leftMargin: Style.space(8)
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: strings.t(keyButton.modelData.label)
+                  color: keyButton.current ? root.selectedText : root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.title
+                  font.bold: keyButton.modelData.id === "save"
+                }
+                MouseArea {
+                  anchors.fill: parent
+                  onClicked: { root.keysActivate(keyButton.itemIndex); keysScope.forceActiveFocus() }
+                }
+              }
+            }
+          }
+        }
+
         Item {
           id: body
+          visible: !root.keysMode
           width: parent.width
           height: root.bodyHeight
 
@@ -1040,9 +1337,11 @@ Item {
           id: footer
           textFormat: Text.PlainText
           width: parent.width
-          text: root.toast !== "" ? root.toast
+          text: root.keysMode ? (root.keysCapture ? strings.t("keys.footer.capture")
+              : strings.t("keys.footer.edit") + "   " + strings.t("keys.footer.unbind") + "   " + strings.t("keys.footer.default") + "   " + strings.t("keys.footer.back"))
+            : root.toast !== "" ? root.toast
             : root.historyMode ? strings.t("footer.open") + "   " + strings.t("footer.save") + "   " + strings.t("footer.forget") + "   " + strings.t("footer.clearAll") + "   " + strings.t("footer.close")
-            : strings.t("footer.open") + "   " + strings.t("footer.copy") + "   " + strings.t("footer.save") + "   " + strings.t("footer.close")
+            : strings.t("footer.open") + "   " + strings.t("footer.copy") + "   " + strings.t("footer.save") + "   " + strings.t("footer.keys") + "   " + strings.t("footer.close")
           color: root.foreground
           opacity: root.toast !== "" ? 0.9 : 0.5
           font.family: root.fontFamily

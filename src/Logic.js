@@ -33,7 +33,7 @@ function clean(value, max) {
 }
 
 function parsePayload(raw) {
-  var out = { query: "", popup: "", history: "", ocr: null }
+  var out = { query: "", popup: "", history: "", keys: "", ocr: null }
   if (typeof raw !== "string" || raw.length === 0 || raw.length > 4096) return out
   try {
     var data = JSON.parse(raw)
@@ -51,6 +51,8 @@ function parsePayload(raw) {
       if (typeof data.popup === "string" && POPUP_COMMANDS.hasOwnProperty(data.popup)) out.popup = data.popup
       // {"history": "clear"} forgets every recent word; it never opens the overlay.
       if (typeof data.history === "string" && HISTORY_COMMANDS.hasOwnProperty(data.history)) out.history = data.history
+      // {"keys": "setup"} opens the overlay on the Keys view.
+      if (data.keys === "setup") out.keys = "setup"
     }
   } catch (e) {}
   return out
@@ -891,4 +893,272 @@ function entryExample(text, exitCode) {
     }
   }
   return exampleLine(doc.more_examples)
+}
+
+
+// ------------------------------------------------------------ keybindings
+//
+// The Keys view: capture a combination, check it against `hyprctl binds -j`,
+// and hand the choice to bin/qamus-keys, which validates it again and writes
+// the marked block. Nothing here touches a file or runs a command.
+
+var KEY_ACTIONS = [
+  { id: "open", defaultCombo: "SUPER + CTRL + Q" },
+  { id: "ocr", defaultCombo: "SUPER + ALT + Q" },
+  { id: "selection", defaultCombo: "SUPER + SHIFT + CTRL + Q" },
+  { id: "copyToggle", defaultCombo: "SUPER + CTRL + ALT + Q" }
+]
+
+// Descriptions bin/qamus-keys gives its binds (how we recognise our own).
+var KEY_DESCRIPTIONS = {
+  "Dictionary (qamus)": "open",
+  "Dictionary: look up text on screen (OCR)": "ocr",
+  "Dictionary: look up selection": "selection",
+  "Dictionary: copy lookup on/off": "copyToggle"
+}
+
+// Hyprland modmask bits (verified against `hyprctl binds -j`: SUPER+CTRL = 68,
+// SUPER+ALT = 72, SUPER+SHIFT+CTRL = 69, SUPER+CTRL+ALT = 76).
+var MOD_BITS = { SHIFT: 1, CAPS: 2, CTRL: 4, ALT: 8, MOD2: 16, MOD3: 32, SUPER: 64, MOD5: 128 }
+var MOD_ORDER = ["SUPER", "SHIFT", "CTRL", "ALT"]
+var MOD_MASK = 1 | 4 | 8 | 64   // the four we offer; lock bits are ignored
+
+var QT_MOD_SHIFT = 0x02000000
+var QT_MOD_CTRL = 0x04000000
+var QT_MOD_ALT = 0x08000000
+var QT_MOD_META = 0x10000000
+var QT_MOD_KEYPAD = 0x20000000
+
+var QT_KEY_ESCAPE = 0x01000000
+var QT_KEY_BACKSPACE = 0x01000003
+var QT_KEY_DELETE = 0x01000007
+
+// Qt key -> Hyprland (xkb keysym) name, for keys that are not letters, digits
+// or F-keys.
+var QT_NAMED_KEYS = {
+  0x20: "SPACE", 0x01000001: "TAB", 0x01000004: "RETURN", 0x01000005: "RETURN",
+  0x01000006: "INSERT", 0x01000010: "HOME", 0x01000011: "END",
+  0x01000012: "LEFT", 0x01000013: "UP", 0x01000014: "RIGHT", 0x01000015: "DOWN",
+  0x01000016: "PRIOR", 0x01000017: "NEXT",
+  0x2f: "SLASH", 0x5c: "BACKSLASH", 0x2c: "COMMA", 0x2e: "PERIOD", 0x3b: "SEMICOLON",
+  0x27: "APOSTROPHE", 0x5b: "BRACKETLEFT", 0x5d: "BRACKETRIGHT", 0x2d: "MINUS",
+  0x3d: "EQUAL", 0x60: "GRAVE"
+}
+
+// With Shift held Qt reports the shifted symbol (Shift+/ is Key_Question); a
+// Hyprland bind names the key itself (SHIFT + SLASH). US layout assumption.
+var QT_SHIFTED_KEYS = {
+  0x3f: "SLASH", 0x21: "1", 0x40: "2", 0x23: "3", 0x24: "4", 0x25: "5", 0x5e: "6",
+  0x26: "7", 0x2a: "8", 0x28: "9", 0x29: "0", 0x5f: "MINUS", 0x2b: "EQUAL",
+  0x7b: "BRACKETLEFT", 0x7d: "BRACKETRIGHT", 0x7c: "BACKSLASH", 0x3a: "SEMICOLON",
+  0x22: "APOSTROPHE", 0x3c: "COMMA", 0x3e: "PERIOD", 0x7e: "GRAVE"
+}
+
+function qtKeyName(key, shift) {
+  if (key >= 0x41 && key <= 0x5a) return String.fromCharCode(key)
+  if (key >= 0x61 && key <= 0x7a) return String.fromCharCode(key - 32)
+  if (key >= 0x30 && key <= 0x39) return String.fromCharCode(key)
+  if (key >= 0x01000030 && key <= 0x01000047) return "F" + (key - 0x01000030 + 1)   // F1..F24
+  if (shift && QT_SHIFTED_KEYS.hasOwnProperty(key)) return QT_SHIFTED_KEYS[key]
+  if (QT_NAMED_KEYS.hasOwnProperty(key)) return QT_NAMED_KEYS[key]
+  return ""
+}
+
+// Canonical "SUPER + SHIFT + CTRL + ALT + KEY" ordering, or "" when invalid.
+// Same grammar as bin/qamus-keys: at least one of SUPER/CTRL/ALT, no repeats.
+function canonicalCombo(text) {
+  if (typeof text !== "string") return ""
+  var m = /^((?:SUPER|SHIFT|CTRL|ALT) \+ )+([A-Z0-9_]{1,24})$/.exec(text)
+  if (!m) return ""
+  var parts = text.split(" + ")
+  var key = parts.pop()
+  if (MOD_ORDER.indexOf(key) >= 0) return ""
+  var seen = {}
+  for (var i = 0; i < parts.length; i++) {
+    if (seen[parts[i]]) return ""
+    seen[parts[i]] = true
+  }
+  if (!seen.SUPER && !seen.CTRL && !seen.ALT) return ""
+  var out = []
+  for (var j = 0; j < MOD_ORDER.length; j++) if (seen[MOD_ORDER[j]]) out.push(MOD_ORDER[j])
+  out.push(key)
+  return out.join(" + ")
+}
+
+// One key press while capturing. status: "wait" (only a modifier so far),
+// "cancel" (Esc), "clear" (Backspace/Delete alone), "nomod" (needs SUPER, CTRL
+// or ALT), "unsupported" (a key with no name we trust), "ok" (combo set).
+function captureKey(key, modifiers) {
+  var mods = modifiers | 0
+  if (key === 0x01000020 || key === 0x01000021 || key === 0x01000022 || key === 0x01000023 ||
+      key === 0x01001103 || key === 0x01000024 || key === 0x01000025) return { status: "wait", combo: "" }
+  var bare = (mods & (QT_MOD_SHIFT | QT_MOD_CTRL | QT_MOD_ALT | QT_MOD_META)) === 0
+  if (key === QT_KEY_ESCAPE && bare) return { status: "cancel", combo: "" }
+  if ((key === QT_KEY_BACKSPACE || key === QT_KEY_DELETE) && bare) return { status: "clear", combo: "" }
+  if (mods & QT_MOD_KEYPAD && key !== 0x01000005) return { status: "unsupported", combo: "" }
+  var name = qtKeyName(key, (mods & QT_MOD_SHIFT) !== 0)
+  if (!name) return { status: "unsupported", combo: "" }
+  var parts = []
+  if (mods & QT_MOD_META) parts.push("SUPER")
+  if (mods & QT_MOD_SHIFT) parts.push("SHIFT")
+  if (mods & QT_MOD_CTRL) parts.push("CTRL")
+  if (mods & QT_MOD_ALT) parts.push("ALT")
+  if (!(mods & (QT_MOD_META | QT_MOD_CTRL | QT_MOD_ALT))) return { status: "nomod", combo: "" }
+  parts.push(name)
+  var combo = canonicalCombo(parts.join(" + "))
+  return combo ? { status: "ok", combo: combo } : { status: "unsupported", combo: "" }
+}
+
+// "SUPER + CTRL + Q" -> {mask, key}; null when invalid.
+function parseCombo(text) {
+  var c = canonicalCombo(text)
+  if (!c) return null
+  var parts = c.split(" + ")
+  var key = parts.pop()
+  var mask = 0
+  for (var i = 0; i < parts.length; i++) mask |= MOD_BITS[parts[i]]
+  return { mask: mask, key: key }
+}
+
+// Modifier names in SUPER, SHIFT, CTRL, ALT order for a modmask (lock bits ignored).
+function decodeModmask(mask) {
+  var out = []
+  for (var i = 0; i < MOD_ORDER.length; i++) if ((mask & MOD_BITS[MOD_ORDER[i]]) !== 0) out.push(MOD_ORDER[i])
+  return out
+}
+
+function comboFromBind(mask, key) {
+  var mods = decodeModmask(mask)
+  mods.push(String(key).toUpperCase())
+  return mods.join(" + ")
+}
+
+var MAX_BINDS_OUTPUT = 2097152
+
+// `hyprctl binds -j` -> [{mask, key, description, ours}] of keyboard binds in
+// the root submap. Bounded; anything malformed is skipped.
+function parseBinds(text) {
+  if (typeof text !== "string" || text.length === 0 || text.length > MAX_BINDS_OUTPUT) return []
+  var data = null
+  try { data = JSON.parse(text) } catch (e) { return [] }
+  if (!Array.isArray(data)) return []
+  var out = []
+  for (var i = 0; i < data.length && out.length < 2000; i++) {
+    var b = data[i]
+    if (!b || typeof b !== "object" || b.mouse === true || (b.submap && b.submap !== "")) continue
+    if (typeof b.key !== "string" || typeof b.modmask !== "number" || b.key === "" || b.key.length > 40) continue
+    var desc = clean(typeof b.description === "string" ? b.description : "", 80)
+    var ours = KEY_DESCRIPTIONS.hasOwnProperty(desc) || /qamus/i.test(desc)
+    out.push({ mask: b.modmask & MOD_MASK, key: b.key.toUpperCase(), description: desc, ours: ours,
+               arg: clean(typeof b.arg === "string" ? b.arg : "", 80) })
+  }
+  return out
+}
+
+// The bind (not ours) that already uses this combo, or null.
+function bindConflict(combo, binds) {
+  var p = parseCombo(combo)
+  if (!p || !Array.isArray(binds)) return null
+  for (var i = 0; i < binds.length; i++) {
+    var b = binds[i]
+    if (!b.ours && b.mask === p.mask && b.key === p.key) return b
+  }
+  return null
+}
+
+// Per action: {combo, conflict: description|"", duplicate: otherActionId|""}.
+function keysChecks(draft, binds) {
+  var out = {}
+  var firstUse = {}
+  for (var i = 0; i < KEY_ACTIONS.length; i++) {
+    var id = KEY_ACTIONS[i].id
+    var combo = canonicalCombo(draft && draft[id]) || ""
+    var entry = { combo: combo, conflict: "", duplicate: "" }
+    if (combo) {
+      var hit = bindConflict(combo, binds)
+      if (hit) entry.conflict = hit.description || hit.arg || hit.key
+      if (firstUse[combo]) entry.duplicate = firstUse[combo]
+      else firstUse[combo] = id
+    }
+    out[id] = entry
+  }
+  return out
+}
+
+function keysBlocked(checks) {
+  for (var id in checks) if (checks[id].conflict !== "" || checks[id].duplicate !== "") return true
+  return false
+}
+
+// The draft as the JSON the writer takes; only valid combos, null = unbound.
+function writerPayload(draft) {
+  var binds = {}
+  for (var i = 0; i < KEY_ACTIONS.length; i++) {
+    var id = KEY_ACTIONS[i].id
+    var c = canonicalCombo(draft && draft[id])
+    binds[id] = c ? c : null
+  }
+  return JSON.stringify({ binds: binds })
+}
+
+function defaultDraft() {
+  var d = {}
+  for (var i = 0; i < KEY_ACTIONS.length; i++) d[KEY_ACTIONS[i].id] = KEY_ACTIONS[i].defaultCombo
+  return d
+}
+
+// `qamus-keys status` output -> {ok, block, binds, legacy: [line numbers]}.
+function parseKeysStatus(text) {
+  var out = { ok: false, block: false, binds: {}, legacy: [] }
+  if (typeof text !== "string" || text.length === 0 || text.length > 16384) return out
+  var doc = null
+  try { doc = JSON.parse(text) } catch (e) { return out }
+  if (!doc || typeof doc !== "object" || doc.ok !== true) return out
+  out.ok = true
+  out.block = doc.block === true
+  if (doc.binds && typeof doc.binds === "object") {
+    for (var i = 0; i < KEY_ACTIONS.length; i++) {
+      var id = KEY_ACTIONS[i].id
+      var c = canonicalCombo(doc.binds[id])
+      if (c) out.binds[id] = c
+    }
+  }
+  if (Array.isArray(doc.legacy)) {
+    for (var j = 0; j < doc.legacy.length && out.legacy.length < 20; j++)
+      if (typeof doc.legacy[j] === "number" && isFinite(doc.legacy[j])) out.legacy.push(doc.legacy[j])
+  }
+  return out
+}
+
+// The draft the view starts from: the written block, else the defaults.
+function draftFromStatus(status) {
+  if (status && status.block) {
+    var d = {}
+    for (var i = 0; i < KEY_ACTIONS.length; i++) d[KEY_ACTIONS[i].id] = status.binds[KEY_ACTIONS[i].id] || ""
+    return d
+  }
+  return defaultDraft()
+}
+
+// Prompt on the first open only when nothing is set up: no block, no older
+// hand-written lines, and the prompt was not shown before.
+function needsKeysPrompt(status, entry) {
+  if (entry && typeof entry === "object" && entry.keysPrompted === true) return false
+  return !!(status && status.ok && !status.block && status.legacy.length === 0)
+}
+
+// `qamus-keys write|remove` output -> {ok, error}.
+function parseKeysResult(text, exitCode) {
+  var doc = null
+  try { doc = JSON.parse(String(text)) } catch (e) {}
+  if (doc && doc.ok === true && exitCode === 0) return { ok: true, error: "", reloaded: doc.reloaded === true }
+  var msg = doc && typeof doc.error === "string" ? clean(doc.error, 400) : ""
+  return { ok: false, error: msg, reloaded: false }
+}
+
+// Plugin file path from a file:// URL (Qt.resolvedUrl).
+function fileUrlPath(url) {
+  var s = String(url)
+  if (s.indexOf("file://") !== 0) return ""
+  try { return decodeURIComponent(s.slice(7)) } catch (e) { return "" }
 }

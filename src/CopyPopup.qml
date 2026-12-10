@@ -83,6 +83,11 @@ Item {
       next ? strings.t("copyLookup.on") : strings.t("copyLookup.off")])
   }
 
+  // Any other setting of this plugin (the Keys view stores keysPrompted).
+  function setSetting(key, value) {
+    settings.set(key, value)
+  }
+
   function applySetting(on) {
     if (!on) root.reset()
     settings.set("copyLookup", on)
