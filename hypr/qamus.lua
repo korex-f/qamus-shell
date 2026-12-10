@@ -13,14 +13,12 @@
 
 local id = "io.github.korex-f.qamus"
 
--- Directory of this file, so the selection script is found wherever the
--- plugin is installed (~/.config/omarchy/plugins/<id>/ by default).
-local here = debug.getinfo(1, "S").source:match("^@(.*)/hypr/[^/]+$")
-  or ((os.getenv("HOME") or "") .. "/.config/omarchy/plugins/" .. id)
-
+-- The keys only send fixed payloads to the plugin. The plugin reads the primary
+-- selection and runs the OCR itself, so no clipboard or screen text is ever part
+-- of a command line.
 o.bind("SUPER + CTRL + Q", "Dictionary (qamus)", "omarchy-shell shell toggle " .. id)
-o.bind("SUPER + SHIFT + CTRL + Q", "Dictionary: look up selection", here .. "/bin/qamus-lookup-selection")
-o.bind("SUPER + ALT + Q", "Dictionary: look up text on screen (OCR)", here .. "/bin/qamus-ocr-lookup")
+o.bind("SUPER + SHIFT + CTRL + Q", "Dictionary: look up selection", "omarchy-shell shell toggle " .. id .. " '{\"selection\":\"primary\"}'")
+o.bind("SUPER + ALT + Q", "Dictionary: look up text on screen (OCR)", "omarchy-shell shell summon " .. id .. " '{\"ocr\":\"start\"}'")
 o.bind("SUPER + CTRL + ALT + Q", "Dictionary: copy lookup on/off", "omarchy-shell shell summon " .. id .. " '{\"popup\":\"toggle\"}'")
 
 return true

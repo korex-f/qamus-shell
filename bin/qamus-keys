@@ -14,9 +14,14 @@
 # Safety: argv only, no eval, no elevated privileges, no network. The caller never supplies
 # command text: it picks a combo per action id, and both are validated against
 # a fixed grammar and a fixed list. The file is edited through a temporary file
-# in the same directory and renamed, a backup is kept first (newest 3), and
-# when Hyprland reports a config error after the reload the backup is restored.
-# Every result is one line of JSON on stdout (exit 0 ok, 1 failed, 2 bad input);
+# in the same directory and renamed, a backup is kept first (newest 3), and the
+# change is verified against the live Hyprland: `hyprctl reload` must succeed and
+# `hyprctl -j configerrors` must answer with a JSON array that has no new entry.
+# ANY failure of that verification counts as a failed save: the original file is
+# restored from the backup, Hyprland is reloaded again, and the result says what
+# failed and whether the restore and the second reload worked. Outside a live
+# Hyprland session (no HYPRLAND_INSTANCE_SIGNATURE, or no hyprctl) nothing can be
+# verified, so nothing is written. Every result is one line of JSON on stdout (exit 0 ok, 1 failed, 2 bad input);
 # the human-readable error also goes to stderr, bounded.
 
 set -euo pipefail
@@ -26,7 +31,6 @@ shopt -s extglob
 exec 3>&1
 
 plugin=io.github.korex-f.qamus
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 actions=(open ocr selection copyToggle)
 begin_marker='-- qamus: begin'
 end_marker='-- qamus: end'
@@ -66,26 +70,22 @@ action_of_description() {
   return 1
 }
 
-# Lua expression for a script of this plugin: HOME-relative when the plugin is
-# installed under HOME (so the file survives a changed HOME layout), else absolute.
-script_expr() {
-  local path=$here/bin/$1
-  [[ $path =~ ^/[A-Za-z0-9._/@+-]+$ ]] || die 1 "The plugin path has characters this tool will not write into Lua: $path"
-  if [[ -n ${HOME:-} && $path == "$HOME"/* && $HOME =~ ^/[A-Za-z0-9._/@+-]+$ ]]; then
-    printf 'os.getenv("HOME") .. "%s"' "${path#"$HOME"}"
-  else
-    printf '"%s"' "$path"
-  fi
-}
-
+# Commands are fixed text: the keys send fixed payloads to the plugin, which does
+# the OCR and the selection reading itself (nothing screen or clipboard related
+# ever travels as a command argument).
 command_expr() {
-  local summon='"omarchy-shell shell summon @ID@ '\''{\"popup\":\"toggle\"}'\''"'
+  local verb payload
   case $1 in
-    open) printf '"omarchy-shell shell toggle %s"' "$plugin" ;;
-    selection) script_expr qamus-lookup-selection ;;
-    ocr) script_expr qamus-ocr-lookup ;;
-    copyToggle) printf '%s' "${summon//@ID@/$plugin}" ;;
+    open) verb=toggle payload="" ;;
+    selection) verb=toggle payload='{\"selection\":\"primary\"}' ;;
+    ocr) verb=summon payload='{\"ocr\":\"start\"}' ;;
+    copyToggle) verb=summon payload='{\"popup\":\"toggle\"}' ;;
   esac
+  if [[ -z $payload ]]; then
+    printf '"omarchy-shell shell %s %s"' "$verb" "$plugin"
+  else
+    printf '"omarchy-shell shell %s %s '"'"'%s'"'"'"' "$verb" "$plugin" "$payload"
+  fi
 }
 
 # ------------------------------------------------------------------- combos
@@ -250,10 +250,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-errors_now() {
-  { hyprctl configerrors 2>&1 || true; } | head -c 2000 | tr -d '\000-\010\013-\037'
-}
-
 trim() {
   local s=$1
   s=${s#"${s%%[![:space:]]*}"}
@@ -288,30 +284,70 @@ install_file() { # $1 = source (temp file in $dir) replaces $resolved atomically
   mv -f -- "$1" "$resolved"
 }
 
-# $1 = new content file (temp, same directory). Backs up, installs, reloads,
-# validates and rolls back on errors.
+# The Hyprland config errors as a compact JSON array of non-empty strings, or
+# return 1 when hyprctl fails or does not answer with a JSON array of strings.
+errors_now() {
+  local raw
+  raw=$(hyprctl -j configerrors 2>/dev/null | head -c 20000) || return 1
+  jq -c 'if type == "array" and all(.[]; type == "string") then [.[] | select(. != "")] else error("not a list") end' <<<"$raw" 2>/dev/null
+}
+
+# Emits the failure result (stdout JSON via fd 3, message on stderr) and exits 1.
+# Extra fields (restored, rereloaded, backup) are reported so the caller never
+# has to guess the state of bindings.lua.
+fail_result() { # $1 message, $2 restored (true|false), $3 rereloaded (true|false)
+  local msg
+  msg=$(printf '%s' "$1" | head -c 2000 | tr -d '\000-\010\013-\037')
+  printf '%s\n' "$msg" >&2
+  jq -cn --arg e "$msg" --argjson restored "$2" --argjson rereloaded "$3" --arg backup "${backup:-}" \
+    '{ok: false, error: $e, restored: $restored, rereloaded: $rereloaded, backup: $backup}' >&3
+  exit 1
+}
+
+# Put the backup back (atomic rename first, an in-place copy as a fallback),
+# check it is byte-identical, and reload Hyprland again. Then report, never return.
+rollback() { # $1 = what failed
+  local restored=false rereloaded=false restore="" why
+  restore=$(mktemp "$dir/.$name.qamus.XXXXXX" 2>/dev/null) || restore=""
+  [[ -z $restore ]] || tmp_files+=("$restore")
+  if [[ -n $restore ]] && cp -- "$backup" "$restore" 2>/dev/null && install_file "$restore" 2>/dev/null \
+    && cmp -s -- "$backup" "$resolved"; then
+    restored=true
+  elif cp -- "$backup" "$resolved" 2>/dev/null && cmp -s -- "$backup" "$resolved"; then
+    restored=true
+  fi
+  if [[ $restored == true ]] && hyprctl reload >/dev/null 2>&1; then
+    rereloaded=true
+  fi
+  if [[ $restored != true ]]; then
+    why="$1. COULD NOT RESTORE your bindings.lua: it may still hold the new qamus block. The original is in $backup"
+  elif [[ $rereloaded != true ]]; then
+    why="$1. Your bindings.lua was restored from the backup, but reloading Hyprland afterwards failed: run hyprctl reload"
+  else
+    why="$1. Your bindings.lua was restored from the backup and Hyprland was reloaded"
+  fi
+  fail_result "$why" "$restored" "$rereloaded"
+}
+
+# $1 = new content file (temp file in $dir). Needs a live Hyprland session to
+# verify the change; then backs up, installs, reloads, verifies, and rolls back
+# on ANY failure.
 apply() {
-  local newfile=$1 before after reloaded=false restore
-  have_hyprctl=0
-  command -v hyprctl >/dev/null 2>&1 && have_hyprctl=1
-  before=""
-  ((have_hyprctl)) && before=$(trim "$(errors_now)")
+  local newfile=$1 before after new
+  if [[ -z ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] || ! command -v hyprctl >/dev/null 2>&1; then
+    die 1 "Nothing was written: qamus can only verify new keys inside a running Hyprland session (HYPRLAND_INSTANCE_SIGNATURE and hyprctl are needed). Run this from your Hyprland session."
+  fi
+  before=$(errors_now) || die 1 "Nothing was written: hyprctl configerrors did not answer, so the change could not be verified."
   make_backup
   install_file "$newfile"
-  if ((have_hyprctl)) && hyprctl reload >/dev/null 2>&1; then
-    reloaded=true
-    after=$(trim "$(errors_now)")
-    if [[ -n $after && $after != "$before" ]]; then
-      restore=$(mktemp "$dir/.$name.qamus.XXXXXX")
-      tmp_files+=("$restore")
-      cp -- "$backup" "$restore"
-      install_file "$restore"
-      hyprctl reload >/dev/null 2>&1 || true
-      die 1 "Hyprland reported a config error, so your bindings.lua was restored from the backup: $after"
-    fi
+  hyprctl reload >/dev/null 2>&1 || rollback "hyprctl reload failed"
+  after=$(errors_now) || rollback "hyprctl configerrors failed or gave unreadable output after the reload"
+  new=$(jq -c --argjson b "$before" '. - $b' <<<"$after" 2>/dev/null) || rollback "could not compare the Hyprland config errors"
+  if [[ $new != "[]" ]]; then
+    rollback "Hyprland reported a config error: $(printf '%s' "$new" | head -c 200)"
   fi
   prune_backups
-  jq -cn --argjson reloaded "$reloaded" --arg backup "$backup" '{ok: true, changed: true, reloaded: $reloaded, backup: $backup}'
+  jq -cn --arg backup "$backup" '{ok: true, changed: true, reloaded: true, verified: true, backup: $backup}'
 }
 
 new_temp() {
@@ -322,7 +358,6 @@ new_temp() {
 cmd_write() {
   local raw rows blockfile
   shift
-  script_expr qamus-ocr-lookup >/dev/null
   raw=$(read_input "$@")
   rows=$(validate_input "$raw")
   resolve_target

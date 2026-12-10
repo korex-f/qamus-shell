@@ -25,19 +25,46 @@ cp "$root/bin/qamus-keys" "$plugdir/bin/qamus-keys"
 tool=$plugdir/bin/qamus-keys
 file=$XDG_CONFIG_HOME/hypr/bindings.lua
 
+export HYPRLAND_INSTANCE_SIGNATURE=test-instance
 export STUB_LOG=$scratch/hyprctl.log
 export STUB_ERRORS=$scratch/errors
 cat >"$scratch/stub/hyprctl" <<'STUB'
 #!/bin/bash
+# Modes (env), each keyed on whether bindings.lua holds the new block, so the
+# restore path sees a healthy Hyprland again:
+#   STUB_FAIL_IF_HAS=<text>        configerrors lists an error while the file has <text>
+#   STUB_RELOAD_FAIL_IF_HAS=<text> reload exits 1 while the file has <text>
+#   STUB_RELOAD_FAIL=always        every reload exits 1
+#   STUB_CE_FAIL_IF_HAS=<text>     configerrors exits 1 while the file has <text>
+#   STUB_CE_GARBAGE_IF_HAS=<text>  configerrors prints non-JSON while the file has <text>
+#   STUB_CE_GARBAGE_IF_LACKS=<text> configerrors prints non-JSON while the file lacks <text>
+#   STUB_CE_FAIL=always            configerrors always exits 1
+#   STUB_BREAK_BACKUP=1            reload makes the backups unreadable (restore cannot work)
 echo "$*" >>"$STUB_LOG"
-if [[ ${1:-} == configerrors ]]; then
-  # While STUB_FAIL_IF_HAS is in bindings.lua, simulate a config error.
-  if [[ -n ${STUB_FAIL_IF_HAS:-} ]] && grep -q -- "$STUB_FAIL_IF_HAS" "$XDG_CONFIG_HOME/hypr/bindings.lua"; then
-    echo "config error: bad bind near line 7"
-  elif [[ -f $STUB_ERRORS ]]; then
-    cat "$STUB_ERRORS"
-  fi
-fi
+file=$XDG_CONFIG_HOME/hypr/bindings.lua
+has() { [[ -n ${1:-} ]] && grep -q -- "$1" "$file"; }
+case "${*}" in
+  reload)
+    if [[ -n ${STUB_BREAK_BACKUP:-} ]]; then chmod 000 "$file".qamus-bak.* 2>/dev/null; fi
+    [[ ${STUB_RELOAD_FAIL:-} == always ]] && exit 1
+    has "${STUB_RELOAD_FAIL_IF_HAS:-}" && exit 1
+    exit 0
+    ;;
+  "-j configerrors")
+    [[ ${STUB_CE_FAIL:-} == always ]] && exit 1
+    has "${STUB_CE_FAIL_IF_HAS:-}" && exit 1
+    if has "${STUB_CE_GARBAGE_IF_HAS:-}"; then echo "this is not json"; exit 0; fi
+    if [[ -n ${STUB_CE_GARBAGE_IF_LACKS:-} ]] && ! grep -q -- "$STUB_CE_GARBAGE_IF_LACKS" "$file"; then echo "not json"; exit 0; fi
+    if has "${STUB_FAIL_IF_HAS:-}"; then
+      echo '["config error: bad bind near line 7"]'
+    elif [[ -f $STUB_ERRORS ]]; then
+      cat "$STUB_ERRORS"
+    else
+      printf '[\n\t""\n]\n'
+    fi
+    exit 0
+    ;;
+esac
 exit 0
 STUB
 chmod +x "$scratch/stub/hyprctl"
@@ -63,14 +90,15 @@ run write --json "$defaults"
 expect_eq "append exit" "$code" 0
 expect_eq "append ok" "$(jq -r .ok <<<"$out")" true
 expect_eq "append reloaded" "$(jq -r .reloaded <<<"$out")" true
+expect_eq "append verified" "$(jq -r .verified <<<"$out")" true
 expected='-- my config
 o.bind("SUPER + B", "Browser", "firefox")
 
 -- qamus: begin
 -- Managed by the qamus plugin (Keys view in the overlay, or bin/qamus-keys). Save rewrites this block; the rest of the file is never touched.
 o.bind("SUPER + CTRL + Q", "Dictionary (qamus)", "omarchy-shell shell toggle io.github.korex-f.qamus")
-o.bind("SUPER + ALT + Q", "Dictionary: look up text on screen (OCR)", os.getenv("HOME") .. "/.config/omarchy/plugins/io.github.korex-f.qamus/bin/qamus-ocr-lookup")
-o.bind("SUPER + SHIFT + CTRL + Q", "Dictionary: look up selection", os.getenv("HOME") .. "/.config/omarchy/plugins/io.github.korex-f.qamus/bin/qamus-lookup-selection")
+o.bind("SUPER + ALT + Q", "Dictionary: look up text on screen (OCR)", "omarchy-shell shell summon io.github.korex-f.qamus '"'"'{\"ocr\":\"start\"}'"'"'")
+o.bind("SUPER + SHIFT + CTRL + Q", "Dictionary: look up selection", "omarchy-shell shell toggle io.github.korex-f.qamus '"'"'{\"selection\":\"primary\"}'"'"'")
 o.bind("SUPER + CTRL + ALT + Q", "Dictionary: copy lookup on/off", "omarchy-shell shell summon io.github.korex-f.qamus '"'"'{\"popup\":\"toggle\"}'"'"'")
 -- qamus: end'
 expect_eq "appended file" "$(cat "$file")" "$expected"
@@ -176,10 +204,60 @@ expect_has "rollback message" "$err" "config error"
 expect_eq "rollback ok flag" "$(jq -r .ok <<<"$out")" false
 expect_eq "file restored" "$(cat "$file")" "$before"
 expect_eq "reloaded twice" "$(grep -c '^reload' "$STUB_LOG")" 2
+expect_eq "rollback restored flag" "$(jq -r .restored <<<"$out")" true
+expect_eq "rollback rereloaded flag" "$(jq -r .rereloaded <<<"$out")" true
+expect_has "rollback says restored" "$err" "was restored from the backup and Hyprland was reloaded"
+
+# fails_and_restores <label> <expected error text> (env set by the caller):
+# the save must fail, the file must be byte-identical to the original, and the
+# result must say so.
+fails_and_restores() {
+  reset_file
+  local original
+  original=$(cat "$file")
+  run write --json "$defaults"
+  expect_eq "$1 exit" "$code" 1
+  expect_eq "$1 ok flag" "$(jq -r .ok <<<"$out")" false
+  expect_has "$1 message" "$err" "$2"
+  expect_eq "$1 file restored" "$(cat "$file")" "$original"
+  expect_eq "$1 restored flag" "$(jq -r .restored <<<"$out")" true
+}
+
+STUB_RELOAD_FAIL_IF_HAS='qamus: begin' fails_and_restores "reload fails" "hyprctl reload failed"
+expect_eq "reload fails: rereloaded" "$(jq -r .rereloaded <<<"$out")" true
+expect_eq "reload fails: reloaded again" "$(grep -c '^reload' "$STUB_LOG")" 2
+
+STUB_RELOAD_FAIL=always fails_and_restores "reload always fails" "reloading Hyprland afterwards failed"
+expect_eq "reload always fails: rereloaded" "$(jq -r .rereloaded <<<"$out")" false
+
+STUB_CE_FAIL_IF_HAS='qamus: begin' fails_and_restores "configerrors fails" "configerrors failed or gave unreadable output"
+expect_eq "configerrors fails: rereloaded" "$(jq -r .rereloaded <<<"$out")" true
+
+STUB_CE_GARBAGE_IF_HAS='qamus: begin' fails_and_restores "configerrors garbage" "configerrors failed or gave unreadable output"
+expect_eq "configerrors garbage: rereloaded" "$(jq -r .rereloaded <<<"$out")" true
+
+# remove follows the same rules
+reset_file
+run write --json "$defaults"
+with_block=$(cat "$file")
+STUB_CE_GARBAGE_IF_LACKS='qamus: begin' run remove
+expect_eq "remove verification fails" "$code" 1
+expect_eq "remove restored" "$(jq -r .restored <<<"$out")" true
+expect_eq "remove file back with block" "$(cat "$file")" "$with_block"
+
+# the restore itself fails (backup unreadable): said loudly, exit 1
+reset_file
+STUB_BREAK_BACKUP=1 STUB_RELOAD_FAIL_IF_HAS='qamus: begin' run write --json "$defaults"
+expect_eq "restore fails exit" "$code" 1
+expect_eq "restore fails flag" "$(jq -r .restored <<<"$out")" false
+expect_eq "restore fails rereloaded" "$(jq -r .rereloaded <<<"$out")" false
+expect_has "restore fails message" "$err" "COULD NOT RESTORE"
+expect_has "restore fails names backup" "$err" ".qamus-bak."
+chmod 600 "$file".qamus-bak.* 2>/dev/null || true
 
 # --- an error that existed before is not blamed on us
 reset_file
-echo "old unrelated error" >"$STUB_ERRORS"
+echo '["old unrelated error"]' >"$STUB_ERRORS"
 run write --json "$defaults"
 expect_eq "preexisting error tolerated" "$code" 0
 expect_has "block written" "$(cat "$file")" "qamus: begin"
@@ -193,13 +271,6 @@ expect_eq "three backups kept" "$(ls "$file".qamus-bak.* | wc -l)" 3
 touch "$file.qamus-bak.1"
 run write --json "$defaults"
 expect_eq "old backup pruned" "$(ls "$file".qamus-bak.1 2>/dev/null | wc -l)" 0
-
-# --- plugin outside HOME gets an absolute path
-reset_file
-mkdir -p "$scratch/opt/plug/bin"
-cp "$root/bin/qamus-keys" "$scratch/opt/plug/bin/"
-"$scratch/opt/plug/bin/qamus-keys" write --json "$defaults" >/dev/null
-expect_has "absolute path" "$(cat "$file")" "\"$scratch/opt/plug/bin/qamus-ocr-lookup\""
 
 # --- symlinked bindings.lua: the target is edited in place, the link stays
 reset_file
@@ -264,16 +335,45 @@ expect_eq "missing file not created" "$(test -e "$file" && echo yes || echo no)"
 run status
 expect_eq "status missing" "$(jq -r .exists <<<"$out")" false
 
-# --- no hyprctl: still written, reloaded false
+# --- not a live session: nothing is written (the change could not be verified)
 reset_file
-PATH_SAVE=$PATH
-PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vx "$scratch/stub" | paste -sd:)
-if ! command -v hyprctl >/dev/null 2>&1; then
+run write --json "$defaults"
+before=$(cat "$file")
+: >"$STUB_LOG"
+rm -f "$file".qamus-bak.*
+(
+  unset HYPRLAND_INSTANCE_SIGNATURE
   run write --json "$defaults"
-  expect_eq "no hyprctl exit" "$code" 0
-  expect_eq "no hyprctl reloaded" "$(jq -r .reloaded <<<"$out")" false
-fi
+  expect_eq "no signature exit" "$code" 1
+  expect_eq "no signature ok flag" "$(jq -r .ok <<<"$out")" false
+  expect_has "no signature message" "$err" "Nothing was written"
+  expect_eq "no signature file untouched" "$(cat "$file")" "$before"
+  expect_eq "no signature no backup" "$(ls "$file".qamus-bak.* 2>/dev/null | wc -l)" 0
+  expect_eq "no signature hyprctl not called" "$(wc -l <"$STUB_LOG")" 0
+  run remove
+  expect_eq "no signature remove exit" "$code" 1
+  echo "$checks $fails" >"$scratch/counts"
+)
+read -r checks fails <"$scratch/counts"
+# A session signature but no hyprctl on PATH: a PATH of symlinks to the tools the
+# script needs, without hyprctl.
+mkdir -p "$scratch/nohypr"
+for t in bash jq cp mv cmp mktemp awk grep cut sed date head tr readlink dirname basename sort chmod rm ls wc cat printf; do
+  tp=$(command -v "$t" || true)
+  [[ -n $tp && $tp == /* ]] && ln -sf "$tp" "$scratch/nohypr/$t"
+done
+PATH_SAVE=$PATH
+PATH=$scratch/nohypr
+run write --json "$defaults"
 PATH=$PATH_SAVE
+expect_eq "no hyprctl exit" "$code" 1
+expect_has "no hyprctl message" "$err" "Nothing was written"
+expect_eq "no hyprctl file untouched" "$(cat "$file")" "$before"
+# a hyprctl that cannot list errors before the write: nothing is written either
+STUB_CE_FAIL=always run write --json "$defaults"
+expect_eq "baseline unreadable exit" "$code" 1
+expect_eq "baseline unreadable untouched" "$(cat "$file")" "$before"
+expect_eq "baseline unreadable no backup" "$(ls "$file".qamus-bak.* 2>/dev/null | wc -l)" 0
 
 if ((fails > 0)); then
   echo "$fails of $checks qamus-keys checks failed" >&2
