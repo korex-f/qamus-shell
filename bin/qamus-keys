@@ -11,7 +11,7 @@
 #   qamus-keys write --json '<json>'        the same, JSON as one argument
 #   qamus-keys remove                       delete the block
 #
-# Safety: argv only, no eval, no sudo, no network. The caller never supplies
+# Safety: argv only, no eval, no elevated privileges, no network. The caller never supplies
 # command text: it picks a combo per action id, and both are validated against
 # a fixed grammar and a fixed list. The file is edited through a temporary file
 # in the same directory and renamed, a backup is kept first (newest 3), and

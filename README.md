@@ -23,11 +23,11 @@ The plugin has no dictionary logic of its own. It runs `qamus suggest` and `qamu
 
 | What | Why |
 |---|---|
-| `qamus` 0.1.4 or newer (0.1.5 for the "Did you mean" list), on the shell's `PATH` | the dictionary. Install options: [github.com/korex-f/qamus#install](https://github.com/korex-f/qamus#install) (AUR, Homebrew, Nix, release packages, cargo) |
+| `qamus` 0.1.4 or newer (0.1.5 for the "Did you mean" list), on the shell's `PATH` | the dictionary. Install options: [github.com/korex-f/qamus#install](https://github.com/korex-f/qamus#install) (Homebrew, Nix, release binaries, .deb/.rpm, an Arch PKGBUILD, or from source) |
 | the en-fr data pack: `qamus data install en-fr` | offline entries |
 | `wl-clipboard` (`wl-copy`, `wl-paste`) | copy a translation, copy lookup, selection key |
 | `jq` | the selection key and the OCR key |
-| `tesseract` with `tesseract-data-eng` (add `tesseract-data-fra` for French text), `slurp`, `grim` | the OCR key (already on a stock Omarchy except possibly the French data: `sudo pacman -S tesseract-data-fra`) |
+| `tesseract` with `tesseract-data-eng` (add `tesseract-data-fra` for French text), `slurp`, `grim` | the OCR key (already on a stock Omarchy except possibly the French data: install the `tesseract-data-fra` package with your package manager) |
 | Omarchy 4.6 or newer | the shell |
 
 ## Install
