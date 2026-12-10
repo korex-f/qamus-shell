@@ -1142,5 +1142,84 @@ TestCase {
     compare(Logic.fileUrlPath("file:///home/a%20b/x"), "/home/a b/x")
     compare(Logic.fileUrlPath("https://x"), "")
   }
-}
 
+  // ---- pronunciation audio (qamus 0.1.8)
+
+  readonly property var rec: { "file": "Fr-une maison-fr-ouest.ogg", "accents": ["France"], "ogg_url": "https://x/a.ogg", "mp3_url": "https://x/a.mp3", "credit_url": "https://x/c" }
+
+  function audioDoc(audio) {
+    return JSON.stringify({ schema: 2, query: "maison", found: true, cards: [
+      { kind: "definition", lang: "fr", headword: "maison", audio: audio, senses: [{ pos_label: "feminine noun", gloss: "house" }] },
+      { kind: "translation", source_lang: "fr", target_lang: "en", senses: [{ pos_label: "feminine noun", translations: [{ word: "house" }] }] }
+    ] })
+  }
+
+  function test_hasAudio() {
+    verify(Logic.hasAudio({ audio: [rec] }))
+    verify(Logic.hasAudio({ audio: [null, 5, {}, rec] }))
+    verify(!Logic.hasAudio(null))
+    verify(!Logic.hasAudio({}))
+    verify(!Logic.hasAudio({ audio: [] }))
+    verify(!Logic.hasAudio({ audio: "x.ogg" }))
+    verify(!Logic.hasAudio({ audio: { file: "x.ogg" } }))
+    verify(!Logic.hasAudio({ audio: [{ file: "" }] }))
+    verify(!Logic.hasAudio({ audio: [{ file: "  " }] }))
+    verify(!Logic.hasAudio({ audio: [{ file: 5 }, { accents: ["BrE"] }] }))
+  }
+
+  function test_previewAudio() {
+    verify(Logic.parsePreview(audioDoc([rec]), 0).view.audio)
+    verify(!Logic.parsePreview(audioDoc([]), 0).view.audio)
+    verify(!Logic.parsePreview(audioDoc("junk"), 0).view.audio)
+    verify(!Logic.parsePreview(maison, 0).view.audio)
+    // a recording on a card of another language is not this word's
+    var other = JSON.parse(audioDoc([rec]))
+    other.cards.unshift({ kind: "definition", lang: "en", headword: "maison", senses: [] })
+    verify(!Logic.parsePreview(JSON.stringify(other), 0).view.audio)
+    // the copy card carries it
+    verify(Logic.popupModel(Logic.parsePreview(audioDoc([rec]), 0).view).audio)
+    verify(!Logic.popupModel(Logic.parsePreview(maison, 0).view).audio)
+  }
+
+  function test_playTarget() {
+    var view = Logic.parsePreview(audioDoc([rec]), 0).view
+    var t = Logic.playTarget(view, { word: "maison", lang: "fr" })
+    compare(t.word, "maison")
+    compare(t.lang, "fr")
+    compare(Logic.playTarget(Logic.parsePreview(maison, 0).view, { word: "maison", lang: "fr" }), null)
+    compare(Logic.playTarget(null, { word: "maison", lang: "fr" }), null)
+    compare(Logic.playTarget(view, null), null)
+    compare(Logic.playTarget(view, { word: "--help", lang: "fr" }), null)
+    compare(Logic.playTarget(view, { word: "", lang: "fr" }), null)
+    compare(Logic.playTarget(view, { word: "maison", lang: "fr; rm" }), null)
+    compare(Logic.playTarget(view, { word: "x".repeat(101), lang: "fr" }), null)
+  }
+
+  function test_playCommand() {
+    compare(Logic.playCommand("qamus", "fr"), ["qamus", "lookup", "--stdin", "-l", "fr", "--say"])
+  }
+
+  function test_audioError() {
+    compare(Logic.audioError("no audio player found\nsecond"), "no audio player found")
+    compare(Logic.audioError("\n\n  offline \u0007\u001b[31m now\n"), "offline [31m now")
+    compare(Logic.audioError(""), "")
+    compare(Logic.audioError(null), "")
+    compare(Logic.audioError(5), "")
+    var long = Logic.audioError("e".repeat(500))
+    verify(long.length <= 120)
+    compare(Logic.audioError("<img src=x>"), "<img src=x>")   // data; shown as PlainText
+    verify(Logic.audioError("a".repeat(100000) + "\nb").length <= 120)
+  }
+
+  function test_playResult() {
+    compare(Logic.playResult(0, "\u266a maison (BrE) credit").state, "ok")
+    compare(Logic.playResult(1, "no recording").state, "none")
+    compare(Logic.playResult(1, "no recording").message, "")
+    var e = Logic.playResult(2, "cannot reach upload.wikimedia.org\n")
+    compare(e.state, "error")
+    compare(e.message, "cannot reach upload.wikimedia.org")
+    compare(Logic.playResult(-1, "").state, "error")
+    compare(Logic.playResult(-1, "").message, "")
+    compare(Logic.playResult(137, "x").state, "error")
+  }
+}

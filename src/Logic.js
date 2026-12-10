@@ -213,6 +213,67 @@ function strings(list, max, maxLen) {
   return out
 }
 
+// Pronunciation audio (qamus 0.1.8): a definition card or entry may carry
+// audio: [{file, accents[], ogg_url, mp3_url, credit_url}]. Only the presence
+// of a usable recording matters here; qamus --say picks and fetches it, so no
+// URL from the data is ever used by the plugin.
+function hasAudio(item) {
+  if (!item || !Array.isArray(item.audio)) return false
+  for (var i = 0; i < item.audio.length; i++) {
+    var a = item.audio[i]
+    if (a && typeof a === "object" && typeof a.file === "string" && a.file.trim() !== "") return true
+  }
+  return false
+}
+
+// True when the definition card of `lang` (any card when `lang` is empty)
+// has a recording.
+function audioCard(cards, lang) {
+  if (!Array.isArray(cards)) return false
+  for (var i = 0; i < cards.length; i++) {
+    var c = cards[i]
+    if (!c || c.kind !== "definition" || !hasAudio(c)) continue
+    if (!lang || !c.lang || c.lang === lang) return true
+  }
+  return false
+}
+
+var MAX_AUDIO_ERROR = 120
+var PLAY_TIMEOUT_MS = 20000
+
+// First non-empty line of qamus's stderr: no control characters, bounded.
+function audioError(text) {
+  if (typeof text !== "string") return ""
+  var lines = text.slice(0, 4096).split(/\r?\n/)
+  for (var i = 0; i < lines.length; i++) {
+    var line = clean(lines[i], MAX_AUDIO_ERROR)
+    if (line) return line
+  }
+  return ""
+}
+
+// qamus lookup --stdin -l <lang> --say: 0 played, 1 no recording / not found,
+// 2 (or anything else, including a killed process) an error.
+// state: "ok" | "none" | "error"
+function playResult(code, stderrText) {
+  if (code === 0) return { state: "ok", message: "" }
+  if (code === 1) return { state: "none", message: "" }
+  return { state: "error", message: audioError(stderrText) }
+}
+
+// What to play for the selected suggestion: {word, lang}, or null when the
+// preview shows no recording (or the item is not a valid word/language).
+function playTarget(view, item) {
+  if (!view || view.audio !== true || !item) return null
+  if (typeof item.word !== "string" || !canLookup(item.word) || item.word.length > MAX_QUERY) return null
+  if (typeof item.lang !== "string" || !LANG_RE.test(item.lang)) return null
+  return { word: item.word, lang: item.lang }
+}
+
+function playCommand(bin, lang) {
+  return [bin, "lookup", "--stdin", "-l", lang, "--say"]
+}
+
 function firstCard(cards, kind) {
   for (var i = 0; i < cards.length; i++)
     if (cards[i] && cards[i].kind === kind) return cards[i]
@@ -272,7 +333,7 @@ function exampleLine(list) {
 
 function buildView(doc) {
   var cards = doc.cards
-  var view = { headword: "", lang: "", ipa: "", targetLang: "", translations: [], example: "", definitions: [], synonyms: [], notice: clean(doc.notice, MAX_MESSAGE) }
+  var view = { headword: "", lang: "", ipa: "", targetLang: "", translations: [], example: "", definitions: [], synonyms: [], notice: clean(doc.notice, MAX_MESSAGE), audio: false }
 
   var def = firstCard(cards, "definition")
   if (def) {
@@ -280,6 +341,8 @@ function buildView(doc) {
     view.lang = LANG_RE.test(def.lang) ? def.lang : ""
     view.ipa = pronunciation(def.pronunciations)
   }
+
+  view.audio = audioCard(cards, view.lang)
 
   var tr = firstCard(cards, "translation")
   if (tr) {
@@ -543,7 +606,8 @@ function popupModel(view) {
     pos: group.pos,
     indicator: group.indicator,
     items: group.items,
-    definition: definition
+    definition: definition,
+    audio: view.audio === true
   }
 }
 
