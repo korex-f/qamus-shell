@@ -430,7 +430,8 @@ var COPY_MAX_CHARS = 48
 var COPY_MAX_WORDS = 3
 var COPY_DEBOUNCE_MS = 250
 var COPY_REPEAT_MS = 2000
-var POPUP_SHOW_MS = 6000
+var POPUP_SHOW_MS = 12000
+var POPUP_CARD_MARGIN = 40
 var POPUP_WIDTH = 360
 var POPUP_GAP = 14
 var POPUP_EDGE = 8
@@ -695,6 +696,22 @@ function pointerFar(origin, now, maxDistance) {
   var dx = now.x - origin.x
   var dy = now.y - origin.y
   return Math.sqrt(dx * dx + dy * dy) > (maxDistance === undefined ? POPUP_FAR_PX : maxDistance)
+}
+
+// Whether the copy card should close because the pointer left: it is far from
+// where the word was copied AND not over the card (or within POPUP_CARD_MARGIN
+// of it), so reaching for the card's buttons never closes it. `place` is the
+// card's placement relative to `monitor` ({x, y, width, height}); `now` and
+// `origin` are global.
+function pointerLeft(origin, now, place, monitor) {
+  if (!pointerFar(origin, now)) return false
+  if (!place || !monitor) return true
+  var x = now.x - monitor.x
+  var y = now.y - monitor.y
+  var m = POPUP_CARD_MARGIN
+  var over = x >= place.x - m && x <= place.x + place.width + m &&
+             y >= place.y - m && y <= place.y + place.height + m
+  return !over
 }
 
 // ---------------------------------------------------------------------------

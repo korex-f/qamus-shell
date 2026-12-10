@@ -132,7 +132,7 @@ The icon is dimmed while copy lookup is off, and its tooltip says so. The switch
 
 Copy a word in any app (double-click it first, then `Ctrl+C` or Omarchy's `SUPER` + `C`; a terminal that copies on select needs nothing more) and a small card appears just below the mouse pointer: headword, IPA, the first translations and, when it adds something, one short definition. It is looked up offline.
 
-- The card does not take keyboard focus, so your app keeps it. It goes away after about 6 seconds, when the pointer moves away, on the next copy, or on click. Clicking it opens the overlay with the word filled in. The star in its corner saves the word to the vocabulary (and removes it again) without opening anything. When the word has a recording, a ♪ button next to the star plays it (it does not open the overlay; a failure shows a short notification).
+- The card does not take keyboard focus, so your app keeps it. It goes away after about 12 seconds (the timer waits while the pointer is on the card), when the pointer moves away from both the word and the card, on the next copy, or on click. Clicking it opens the overlay with the word filled in. The star in its corner saves the word to the vocabulary (and removes it again) without opening anything. When the word has a recording, a ♪ button next to the star plays it (it does not open the overlay; a failure shows a short notification).
 - Wayland does not tell the shell where a word is, so the card goes at the pointer.
 - It is on by default. Turn it off with `"copyLookup": false` in this plugin's entry of `~/.config/omarchy/shell.json`, or toggle it from a keybinding (this also shows a short notification):
 

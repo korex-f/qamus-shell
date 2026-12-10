@@ -218,7 +218,7 @@ Item {
       pollBusy = false
       if (!root.showing || root.ocrRegion) return
       var now = Logic.parseCursor(output)
-      if (now && Logic.pointerFar(root.origin, now)) root.hide()
+      if (now && !root.cardHovered && Logic.pointerLeft(root.origin, now, root.placement, root.monitor)) root.hide()
       return
     }
     if (kind === "cursor") {
@@ -396,6 +396,11 @@ Item {
     return null
   }
 
+  // The pointer is on the card (or one of its buttons): the card stays open
+  // and its timer waits until the pointer leaves.
+  readonly property bool cardHovered: cardMouse.containsMouse || starMouse.containsMouse || playMouse.containsMouse
+  onCardHoveredChanged: if (root.showing) { if (cardHovered) hideTimer.stop(); else hideTimer.restart() }
+
   readonly property int cardWidth: Style.space(Logic.POPUP_WIDTH)
   readonly property int cardHeight: content.implicitHeight + Style.spacing.panelPadding * 2
   readonly property var placement: monitor
@@ -428,7 +433,9 @@ Item {
       Behavior on opacity { NumberAnimation { duration: Style.duration(150); easing.type: Easing.OutCubic } }
 
       MouseArea {
+        id: cardMouse
         anchors.fill: parent
+        hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         onClicked: root.openFull()
       }

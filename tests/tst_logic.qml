@@ -551,6 +551,18 @@ TestCase {
     verify(Logic.pointerFar({ x: 0, y: 0 }, { x: 10, y: 0 }, 5))
   }
 
+  function test_pointerLeft() {
+    var mon = { x: 1920, y: 0, width: 1920, height: 1080 }
+    var place = { x: 100, y: 200, width: 360, height: 120 }   // monitor-relative
+    var origin = { x: 1920 + 280, y: 186 }
+    verify(!Logic.pointerLeft(origin, { x: 1920 + 300, y: 190 }, place, mon))     // near the word
+    verify(!Logic.pointerLeft(origin, { x: 1920 + 455, y: 215 }, place, mon))     // the card's far corner (star, play)
+    verify(!Logic.pointerLeft(origin, { x: 1920 + 490, y: 340 }, place, mon))     // just outside, within the margin
+    verify(Logic.pointerLeft(origin, { x: 1920 + 700, y: 600 }, place, mon))      // far from both
+    verify(Logic.pointerLeft(origin, { x: 0, y: 0 }, place, mon))                 // another monitor
+    verify(Logic.pointerLeft(origin, { x: 2600, y: 600 }, null, mon))             // no placement: distance only
+  }
+
   function test_historyPayloadAndSetting() {
     compare(Logic.parsePayload('{"history":"clear"}').history, "clear")
     compare(Logic.parsePayload('{"history":"drop"}').history, "")
