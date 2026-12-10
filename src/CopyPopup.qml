@@ -311,6 +311,25 @@ Item {
       root.shell.summon(root.pluginId, JSON.stringify({ query: word }))
   }
 
+  // The note button: play the word's recording (qamus 0.1.8 --say). It does
+  // not open the overlay; the card stays while the sound plays.
+  readonly property bool canPlay: root.model !== null && root.model.audio === true && root.lookTarget !== null
+
+  Player {
+    id: player
+    bin: root.bin
+    onFinished: function(state, message) {
+      if (state === "none") root.notify(strings.t("play.none"))
+      else if (state === "error") root.notify(message ? strings.t("play.failed").arg(message) : strings.t("play.error"))
+    }
+  }
+
+  function playWord() {
+    if (!root.canPlay || player.playing) return
+    hideTimer.restart()
+    player.play(root.lookTarget.word, root.lookTarget.lang)
+  }
+
   Timer {
     id: hideTimer
     interval: Logic.POPUP_SHOW_MS
@@ -443,13 +462,43 @@ Item {
         }
       }
 
+      Item {
+        id: playTarget
+        z: 1
+        visible: root.canPlay
+        width: playLabel.implicitWidth + Style.space(10)
+        height: Style.space(26)
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.rightMargin: card.contentRightInset + (starTarget.visible ? starTarget.width : 0)
+        anchors.topMargin: card.contentTopInset
+
+        Text {
+          id: playLabel
+          textFormat: Text.PlainText
+          anchors.centerIn: parent
+          text: player.playing ? "\u266a " + strings.t("play.playing") : "\u266a"
+          color: Commons.Color.menu.text
+          opacity: player.playing || playMouse.containsMouse ? 1 : 0.6
+          font.family: Style.font.menuFamily
+          font.pixelSize: Style.font.heading
+        }
+        MouseArea {
+          id: playMouse
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onClicked: root.playWord()
+        }
+      }
+
       Column {
         id: content
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.leftMargin: card.contentLeftInset
-        anchors.rightMargin: card.contentRightInset + Style.space(26)
+        anchors.rightMargin: card.contentRightInset + Style.space(26) + (playTarget.visible ? playTarget.width : 0)
         anchors.topMargin: card.contentTopInset
         spacing: Style.space(4)
 

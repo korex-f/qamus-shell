@@ -77,5 +77,10 @@
   "keys.removed": "Touches qamus retirées.",
   "keys.failed": "Non enregistré : %1",
   "keys.busy": "En cours…",
-  "bar.keys": "Raccourcis clavier…"
+  "bar.keys": "Raccourcis clavier…",
+  "play.playing": "lecture…",
+  "play.none": "Aucun enregistrement",
+  "play.failed": "Lecture impossible : %1",
+  "play.error": "Lecture de l’enregistrement impossible",
+  "footer.play": "Ctrl+L : écouter"
 }

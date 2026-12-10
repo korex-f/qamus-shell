@@ -128,6 +128,13 @@ Item {
     onSaveRequested: function(entry) { root.addVocabulary(entry) }
   }
 
+  // Pronunciation (qamus 0.1.8 --say): the play key and the note button.
+  Player {
+    id: player
+    bin: root.bin
+    onFinished: function(state, message) { root.played(state, message) }
+  }
+
   property var suggestTracker: Logic.createTracker()
   property var previewTracker: Logic.createTracker()
   property var vocabTracker: Logic.createTracker()
@@ -789,6 +796,23 @@ Item {
     Util.execArgv(["omarchy-launch-floating-terminal-with-presentation", command])
   }
 
+  // The selected word has a recording (the preview carries `audio`).
+  readonly property var playTarget: root.previewState === "ok" ? Logic.playTarget(root.preview, root.selected) : null
+
+  // Ctrl+L: play the pronunciation. One at a time; nothing without a recording.
+  function playSelected() {
+    var target = root.playTarget
+    if (!target || player.playing) return
+    root.toast = ""
+    player.play(target.word, target.lang)
+  }
+
+  function played(state, message) {
+    if (!root.opened) return
+    if (state === "none") root.toast = strings.t("play.none")
+    else if (state === "error") root.toast = message ? strings.t("play.failed").arg(message) : strings.t("play.error")
+  }
+
   function copyTranslation() {
     var word = root.previewState === "ok" ? Logic.firstTranslation(root.preview) : ""
     if (!word) {
@@ -976,6 +1000,8 @@ Item {
                 else root.forgetSelected()
               } else if (ctrl && event.key === Qt.Key_K) {
                 root.openKeys()
+              } else if (ctrl && event.key === Qt.Key_L) {
+                root.playSelected()
               } else if (ctrl && event.key === Qt.Key_S) {
                 root.saveSelected()
               } else if (ctrl && (event.key === Qt.Key_C || event.key === Qt.Key_Y)) {
@@ -1284,13 +1310,32 @@ Item {
                   Text {
                     id: previewHeadword
                     textFormat: Text.PlainText
-                    width: Math.min(implicitWidth, parent.width - (savedTag.visible ? savedTag.width + Style.space(8) : 0))
+                    width: Math.min(implicitWidth, parent.width - (savedTag.visible ? savedTag.width + Style.space(8) : 0) - (playButton.visible ? playButton.width + Style.space(8) : 0))
                     text: root.preview ? root.preview.headword : ""
                     color: root.foreground
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.heading
                     font.bold: true
                     elide: Text.ElideRight
+                  }
+                  Text {
+                    id: playButton
+                    textFormat: Text.PlainText
+                    visible: root.playTarget !== null
+                    anchors.verticalCenter: previewHeadword.verticalCenter
+                    text: player.playing ? "\u266a " + strings.t("play.playing") : "\u266a"
+                    color: root.foreground
+                    opacity: player.playing || playMouse.containsMouse ? 1 : 0.6
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.title
+                    MouseArea {
+                      id: playMouse
+                      anchors.fill: parent
+                      anchors.margins: -Style.space(4)
+                      hoverEnabled: true
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: root.playSelected()
+                    }
                   }
                   Text {
                     id: savedTag
@@ -1409,7 +1454,7 @@ Item {
               : strings.t("keys.footer.edit") + "   " + strings.t("keys.footer.unbind") + "   " + strings.t("keys.footer.default") + "   " + strings.t("keys.footer.back"))
             : root.toast !== "" ? root.toast
             : root.historyMode ? strings.t("footer.open") + "   " + strings.t("footer.save") + "   " + strings.t("footer.forget") + "   " + strings.t("footer.clearAll") + "   " + strings.t("footer.close")
-            : strings.t("footer.open") + "   " + strings.t("footer.copy") + "   " + strings.t("footer.save") + "   " + strings.t("footer.keys") + "   " + strings.t("footer.close")
+            : strings.t("footer.open") + "   " + strings.t("footer.copy") + (root.playTarget !== null ? "   " + strings.t("footer.play") : "") + "   " + strings.t("footer.save") + "   " + strings.t("footer.keys") + "   " + strings.t("footer.close")
           color: root.foreground
           opacity: root.toast !== "" ? 0.9 : 0.5
           font.family: root.fontFamily

@@ -77,5 +77,10 @@
   "keys.removed": "Removed the qamus keys.",
   "keys.failed": "Not saved: %1",
   "keys.busy": "Working…",
-  "bar.keys": "Keyboard shortcuts…"
+  "bar.keys": "Keyboard shortcuts…",
+  "play.playing": "playing…",
+  "play.none": "No recording",
+  "play.failed": "Could not play: %1",
+  "play.error": "Could not play the recording",
+  "footer.play": "Ctrl+L: listen"
 }
