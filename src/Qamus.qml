@@ -165,6 +165,8 @@ Item {
   // ------------------------------------------------------------ selection key
 
   property bool primaryActive: false
+  // The last highlighted text the selection key put in the search (memory only).
+  property string lastPrimary: ""
 
   function readPrimary() {
     if (root.primaryActive) return
@@ -180,7 +182,10 @@ Item {
     root.primaryActive = false
     primaryTimer.stop()
     primaryProc.running = false
-    root.openOverlay(Logic.copyCandidate(Logic.parseClipLine(line)), "")
+    var candidate = Logic.copyCandidate(Logic.parseClipLine(line))
+    var query = Logic.freshSelection(candidate, root.lastPrimary)
+    if (query) root.lastPrimary = query
+    root.openOverlay(query, "")
   }
 
   // One-shot watch: the first event fires at once for the current offer, with

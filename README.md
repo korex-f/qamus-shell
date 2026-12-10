@@ -89,7 +89,7 @@ Or copy the `o.bind` lines from `hypr/qamus.lua` and change the keys. Check that
 |---|---|
 | `SUPER` + `CTRL` + `Q` | toggle the dictionary |
 | `SUPER` + `ALT` + `Q` | OCR lookup: drag a box around text anywhere on screen and a card appears under it (see below) |
-| `SUPER` + `SHIFT` + `CTRL` + `Q` | open it with the highlighted text (primary selection) as the query, only when it looks like a word or short phrase (same filter as the copy lookup) and the selection was plain data (not marked sensitive); otherwise it opens empty |
+| `SUPER` + `SHIFT` + `CTRL` + `Q` | open it with the highlighted text (primary selection) as the query, only when it looks like a word or short phrase (same filter as the copy lookup) and the selection was plain data (not marked sensitive); otherwise it opens empty. The same highlight is used once: later presses open a clean overlay until you highlight something new |
 | `SUPER` + `CTRL` + `ALT` + `Q` | copy lookup on or off |
 
 Inside the overlay:
@@ -127,7 +127,7 @@ The icon is dimmed while copy lookup is off, and its tooltip says so. The switch
 
 ## Copy lookup
 
-Copy a word with `Ctrl+C` in any app (double-click it first) and a small card appears just below the mouse pointer: headword, IPA, the first translations and, when it adds something, one short definition. It is looked up offline.
+Copy a word in any app (double-click it first, then `Ctrl+C` or Omarchy's `SUPER` + `C`; a terminal that copies on select needs nothing more) and a small card appears just below the mouse pointer: headword, IPA, the first translations and, when it adds something, one short definition. It is looked up offline.
 
 - The card does not take keyboard focus, so your app keeps it. It goes away after about 6 seconds, when the pointer moves away, on the next copy, or on click. Clicking it opens the overlay with the word filled in. The star in its corner saves the word to the vocabulary (and removes it again) without opening anything.
 - Wayland does not tell the shell where a word is, so the card goes at the pointer.

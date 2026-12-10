@@ -419,6 +419,13 @@ function isUpperChar(ch) {
 // leading "-", digits or any symbol (URLs, paths, identifiers, code, passwords
 // with punctuation), more than 3 words, camelCase. Surrounding whitespace and
 // punctuation are trimmed first.
+// The selection key prefills the search only with a highlight qamus has not
+// used yet: the same text on a later press opens a clean overlay.
+function freshSelection(candidate, lastUsed) {
+  if (typeof candidate !== "string" || candidate === "") return ""
+  return candidate === lastUsed ? "" : candidate
+}
+
 function copyCandidate(raw) {
   if (typeof raw !== "string" || raw.length === 0 || raw.length > 4 * COPY_MAX_CHARS) return ""
   var s = raw.replace(/^\s+|\s+$/g, "")

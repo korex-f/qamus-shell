@@ -319,6 +319,14 @@ TestCase {
     compare(Logic.parsePayload('{"query":"hou"}').query, "hou")
   }
 
+  function test_freshSelection() {
+    compare(Logic.freshSelection("maison", ""), "maison")
+    compare(Logic.freshSelection("maison", "maison"), "")      // already used: clean slate
+    compare(Logic.freshSelection("chat", "maison"), "chat")
+    compare(Logic.freshSelection("", "maison"), "")
+    compare(Logic.freshSelection(undefined, ""), "")
+  }
+
   function test_copyCandidateAccepts() {
     compare(Logic.copyCandidate("maison"), "maison")
     compare(Logic.copyCandidate("house"), "house")
